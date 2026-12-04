@@ -1,42 +1,21 @@
 use super::user_config::UserConfig;
 use crate::network::IoEvent;
-use anyhow::anyhow;
-use rspotify::{
-  model::{
-    album::{FullAlbum, SavedAlbum, SimplifiedAlbum},
-    artist::FullArtist,
-    audio::AudioAnalysis,
-    context::CurrentlyPlaybackContext,
-    device::DevicePayload,
-    page::{CursorBasedPage, Page},
-    playing::PlayHistory,
-    playlist::{PlaylistTrack, SimplifiedPlaylist},
-    show::{FullShow, Show, SimplifiedEpisode, SimplifiedShow},
-    track::{FullTrack, SavedTrack, SimplifiedTrack},
-    user::PrivateUser,
-    PlayingItem,
-  },
-  senum::Country,
+use crate::ytmusic::models::{
+  Account, Album, Artist as MusicArtist, ContinuationPage, CurrentlyPlaybackContext, PlayHistory,
+  Playlist, PlaylistTrack, PlayingItem, SavedAlbum, SavedTrack, Song,
 };
-use std::str::FromStr;
+use anyhow::anyhow;
 use std::sync::mpsc::Sender;
 use std::{
   cmp::{max, min},
   collections::HashSet,
-  time::{Instant, SystemTime},
+  time::Instant,
 };
 use tui::layout::Rect;
 
 use arboard::Clipboard;
 
-pub const LIBRARY_OPTIONS: [&str; 6] = [
-  "Made For You",
-  "Recently Played",
-  "Liked Songs",
-  "Albums",
-  "Artists",
-  "Podcasts",
-];
+pub const LIBRARY_OPTIONS: [&str; 4] = ["Recently Played", "Liked Songs", "Albums", "Artists"];
 
 const DEFAULT_ROUTE: Route = Route {
   id: RouteId::Home,
@@ -48,6 +27,12 @@ const DEFAULT_ROUTE: Route = Route {
 pub struct ScrollableResultPages<T> {
   index: usize,
   pub pages: Vec<T>,
+}
+
+impl<T> Default for ScrollableResultPages<T> {
+  fn default() -> Self {
+    ScrollableResultPages::new()
+  }
 }
 
 impl<T> ScrollableResultPages<T> {
@@ -74,7 +59,7 @@ impl<T> ScrollableResultPages<T> {
 }
 
 #[derive(Default)]
-pub struct SpotifyResultAndSelectedIndex<T> {
+pub struct ResultAndSelectedIndex<T> {
   pub index: usize,
   pub result: T,
 }
@@ -82,12 +67,9 @@ pub struct SpotifyResultAndSelectedIndex<T> {
 #[derive(Clone)]
 pub struct Library {
   pub selected_index: usize,
-  pub saved_tracks: ScrollableResultPages<Page<SavedTrack>>,
-  pub made_for_you_playlists: ScrollableResultPages<Page<SimplifiedPlaylist>>,
-  pub saved_albums: ScrollableResultPages<Page<SavedAlbum>>,
-  pub saved_shows: ScrollableResultPages<Page<Show>>,
-  pub saved_artists: ScrollableResultPages<CursorBasedPage<FullArtist>>,
-  pub show_episodes: ScrollableResultPages<Page<SimplifiedEpisode>>,
+  pub saved_tracks: ScrollableResultPages<ContinuationPage<SavedTrack>>,
+  pub saved_albums: ScrollableResultPages<ContinuationPage<SavedAlbum>>,
+  pub saved_artists: ScrollableResultPages<ContinuationPage<MusicArtist>>,
 }
 
 #[derive(PartialEq, Debug)]
@@ -96,7 +78,6 @@ pub enum SearchResultBlock {
   SongSearch,
   ArtistSearch,
   PlaylistSearch,
-  ShowSearch,
   Empty,
 }
 
@@ -116,7 +97,6 @@ pub enum DialogContext {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ActiveBlock {
-  Analysis,
   PlayBar,
   AlbumTracks,
   AlbumList,
@@ -128,13 +108,9 @@ pub enum ActiveBlock {
   Input,
   Library,
   MyPlaylists,
-  Podcasts,
-  EpisodeTable,
   RecentlyPlayed,
   SearchResultBlock,
-  SelectDevice,
   TrackTable,
-  MadeForYou,
   Artists,
   BasicView,
   Dialog(DialogContext),
@@ -142,7 +118,6 @@ pub enum ActiveBlock {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum RouteId {
-  Analysis,
   AlbumTracks,
   AlbumList,
   Artist,
@@ -151,12 +126,8 @@ pub enum RouteId {
   Home,
   RecentlyPlayed,
   Search,
-  SelectedDevice,
   TrackTable,
-  MadeForYou,
   Artists,
-  Podcasts,
-  PodcastEpisodes,
   Recommendations,
   Dialog,
 }
@@ -168,87 +139,59 @@ pub struct Route {
   pub hovered_block: ActiveBlock,
 }
 
-// Is it possible to compose enums?
 #[derive(PartialEq, Debug)]
 pub enum TrackTableContext {
   MyPlaylists,
   AlbumSearch,
   PlaylistSearch,
   SavedTracks,
-  RecommendedTracks,
-  MadeForYou,
 }
 
-// Is it possible to compose enums?
 #[derive(Clone, PartialEq, Debug, Copy)]
 pub enum AlbumTableContext {
   Simplified,
   Full,
 }
 
-#[derive(Clone, PartialEq, Debug, Copy)]
-pub enum EpisodeTableContext {
-  Simplified,
-  Full,
-}
-
-#[derive(Clone, PartialEq, Debug)]
-pub enum RecommendationsContext {
-  Artist,
-  Song,
-}
-
 pub struct SearchResult {
-  pub albums: Option<Page<SimplifiedAlbum>>,
-  pub artists: Option<Page<FullArtist>>,
-  pub playlists: Option<Page<SimplifiedPlaylist>>,
-  pub tracks: Option<Page<FullTrack>>,
-  pub shows: Option<Page<SimplifiedShow>>,
+  pub albums: Option<ContinuationPage<Album>>,
+  pub artists: Option<ContinuationPage<MusicArtist>>,
+  pub playlists: Option<ContinuationPage<Playlist>>,
+  pub tracks: Option<ContinuationPage<Song>>,
   pub selected_album_index: Option<usize>,
   pub selected_artists_index: Option<usize>,
   pub selected_playlists_index: Option<usize>,
   pub selected_tracks_index: Option<usize>,
-  pub selected_shows_index: Option<usize>,
   pub hovered_block: SearchResultBlock,
   pub selected_block: SearchResultBlock,
 }
 
 #[derive(Default)]
 pub struct TrackTable {
-  pub tracks: Vec<FullTrack>,
+  pub tracks: Vec<Song>,
   pub selected_index: usize,
   pub context: Option<TrackTableContext>,
 }
 
 #[derive(Clone)]
-pub struct SelectedShow {
-  pub show: SimplifiedShow,
-}
-
-#[derive(Clone)]
-pub struct SelectedFullShow {
-  pub show: FullShow,
-}
-
-#[derive(Clone)]
 pub struct SelectedAlbum {
-  pub album: SimplifiedAlbum,
-  pub tracks: Page<SimplifiedTrack>,
+  pub album: Album,
+  pub tracks: ContinuationPage<Song>,
   pub selected_index: usize,
 }
 
 #[derive(Clone)]
 pub struct SelectedFullAlbum {
-  pub album: FullAlbum,
+  pub album: Album,
   pub selected_index: usize,
 }
 
 #[derive(Clone)]
 pub struct Artist {
   pub artist_name: String,
-  pub albums: Page<SimplifiedAlbum>,
-  pub related_artists: Vec<FullArtist>,
-  pub top_tracks: Vec<FullTrack>,
+  pub albums: ContinuationPage<Album>,
+  pub related_artists: Vec<MusicArtist>,
+  pub top_tracks: Vec<Song>,
   pub selected_album_index: usize,
   pub selected_related_artist_index: usize,
   pub selected_top_track_index: usize,
@@ -259,16 +202,14 @@ pub struct Artist {
 pub struct App {
   pub instant_since_last_current_playback_poll: Instant,
   navigation_stack: Vec<Route>,
-  pub audio_analysis: Option<AudioAnalysis>,
   pub home_scroll: u16,
   pub user_config: UserConfig,
-  pub artists: Vec<FullArtist>,
+  pub artists: Vec<MusicArtist>,
   pub artist: Option<Artist>,
   pub album_table_context: AlbumTableContext,
   pub saved_album_tracks_index: usize,
   pub api_error: String,
   pub current_playback_context: Option<CurrentlyPlaybackContext>,
-  pub devices: Option<DevicePayload>,
   // Inputs:
   // input is the string for input;
   // input_idx is the index of the cursor in terms of character;
@@ -281,39 +222,23 @@ pub struct App {
   pub liked_song_ids_set: HashSet<String>,
   pub followed_artist_ids_set: HashSet<String>,
   pub saved_album_ids_set: HashSet<String>,
-  pub saved_show_ids_set: HashSet<String>,
-  pub large_search_limit: u32,
   pub library: Library,
-  pub playlist_offset: u32,
-  pub made_for_you_offset: u32,
-  pub playlist_tracks: Option<Page<PlaylistTrack>>,
-  pub made_for_you_tracks: Option<Page<PlaylistTrack>>,
-  pub playlists: Option<Page<SimplifiedPlaylist>>,
-  pub recently_played: SpotifyResultAndSelectedIndex<Option<CursorBasedPage<PlayHistory>>>,
-  pub recommended_tracks: Vec<FullTrack>,
-  pub recommendations_seed: String,
-  pub recommendations_context: Option<RecommendationsContext>,
+  pub playlist_tracks: Option<ContinuationPage<PlaylistTrack>>,
+  pub playlists: Option<ContinuationPage<Playlist>>,
+  pub recently_played: ResultAndSelectedIndex<Option<ContinuationPage<PlayHistory>>>,
   pub search_results: SearchResult,
   pub selected_album_simplified: Option<SelectedAlbum>,
   pub selected_album_full: Option<SelectedFullAlbum>,
-  pub selected_device_index: Option<usize>,
   pub selected_playlist_index: Option<usize>,
   pub active_playlist_index: Option<usize>,
   pub size: Rect,
-  pub small_search_limit: u32,
   pub song_progress_ms: u128,
   pub seek_ms: Option<u128>,
   pub track_table: TrackTable,
-  pub episode_table_context: EpisodeTableContext,
-  pub selected_show_simplified: Option<SelectedShow>,
-  pub selected_show_full: Option<SelectedFullShow>,
-  pub user: Option<PrivateUser>,
+  pub user: Option<Account>,
   pub album_list_index: usize,
-  pub made_for_you_index: usize,
   pub artists_list_index: usize,
   pub clipboard: Option<Clipboard>,
-  pub shows_list_index: usize,
-  pub episode_list_index: usize,
   pub help_docs_size: u32,
   pub help_menu_page: u32,
   pub help_menu_max_lines: u32,
@@ -321,7 +246,6 @@ pub struct App {
   pub is_loading: bool,
   io_tx: Option<Sender<IoEvent>>,
   pub is_fetching_current_playback: bool,
-  pub spotify_token_expiry: SystemTime,
   pub dialog: Option<String>,
   pub confirm: bool,
 }
@@ -329,13 +253,9 @@ pub struct App {
 impl Default for App {
   fn default() -> Self {
     App {
-      audio_analysis: None,
       album_table_context: AlbumTableContext::Full,
       album_list_index: 0,
-      made_for_you_index: 0,
       artists_list_index: 0,
-      shows_list_index: 0,
-      episode_list_index: 0,
       artists: vec![],
       artist: None,
       user_config: UserConfig::new(),
@@ -347,57 +267,38 @@ impl Default for App {
       home_scroll: 0,
       library: Library {
         saved_tracks: ScrollableResultPages::new(),
-        made_for_you_playlists: ScrollableResultPages::new(),
         saved_albums: ScrollableResultPages::new(),
-        saved_shows: ScrollableResultPages::new(),
         saved_artists: ScrollableResultPages::new(),
-        show_episodes: ScrollableResultPages::new(),
         selected_index: 0,
       },
       liked_song_ids_set: HashSet::new(),
       followed_artist_ids_set: HashSet::new(),
       saved_album_ids_set: HashSet::new(),
-      saved_show_ids_set: HashSet::new(),
       navigation_stack: vec![DEFAULT_ROUTE],
-      large_search_limit: 20,
-      small_search_limit: 4,
       api_error: String::new(),
       current_playback_context: None,
-      devices: None,
       input: vec![],
       input_idx: 0,
       input_cursor_position: 0,
-      playlist_offset: 0,
-      made_for_you_offset: 0,
       playlist_tracks: None,
-      made_for_you_tracks: None,
       playlists: None,
-      recommended_tracks: vec![],
-      recommendations_context: None,
-      recommendations_seed: "".to_string(),
       search_results: SearchResult {
         hovered_block: SearchResultBlock::SongSearch,
         selected_block: SearchResultBlock::Empty,
         albums: None,
         artists: None,
         playlists: None,
-        shows: None,
         selected_album_index: None,
         selected_artists_index: None,
         selected_playlists_index: None,
         selected_tracks_index: None,
-        selected_shows_index: None,
         tracks: None,
       },
       song_progress_ms: 0,
       seek_ms: None,
-      selected_device_index: None,
       selected_playlist_index: None,
       active_playlist_index: None,
       track_table: Default::default(),
-      episode_table_context: EpisodeTableContext::Full,
-      selected_show_simplified: None,
-      selected_show_full: None,
       user: None,
       instant_since_last_current_playback_poll: Instant::now(),
       clipboard: Clipboard::new().ok(),
@@ -408,7 +309,6 @@ impl Default for App {
       is_loading: false,
       io_tx: None,
       is_fetching_current_playback: false,
-      spotify_token_expiry: SystemTime::now(),
       dialog: None,
       confirm: false,
     }
@@ -416,55 +316,61 @@ impl Default for App {
 }
 
 impl App {
-  pub fn new(
-    io_tx: Sender<IoEvent>,
-    user_config: UserConfig,
-    spotify_token_expiry: SystemTime,
-  ) -> App {
+  pub fn new(io_tx: Sender<IoEvent>, user_config: UserConfig) -> App {
     App {
       io_tx: Some(io_tx),
       user_config,
-      spotify_token_expiry,
       ..App::default()
     }
   }
 
   // Send a network event to the network thread
   pub fn dispatch(&mut self, action: IoEvent) {
-    // `is_loading` will be set to false again after the async action has finished in network.rs
-    self.is_loading = true;
+    // Local mpv polling should not flicker the global loading indicator.
+    let show_loading = !matches!(action, IoEvent::GetCurrentPlayback);
+    if show_loading {
+      self.is_loading = true;
+    }
     if let Some(io_tx) = &self.io_tx {
       if let Err(e) = io_tx.send(action) {
-        self.is_loading = false;
+        if show_loading {
+          self.is_loading = false;
+        }
         println!("Error from dispatch {}", e);
-        // TODO: handle error
       };
     }
   }
 
   fn apply_seek(&mut self, seek_ms: u32) {
     if let Some(CurrentlyPlaybackContext {
-      item: Some(item), ..
+      item: Some(PlayingItem::Track(track)),
+      ..
     }) = &self.current_playback_context
     {
-      let duration_ms = match item {
-        PlayingItem::Track(track) => track.duration_ms,
-        PlayingItem::Episode(episode) => episode.duration_ms,
-      };
+      let duration_ms = track.duration_ms;
 
-      let event = if seek_ms < duration_ms {
+      let event = if duration_ms == 0 || seek_ms < duration_ms {
         IoEvent::Seek(seek_ms)
       } else {
         IoEvent::NextTrack
       };
 
       self.dispatch(event);
+    } else {
+      self.seek_ms = None;
+      self.is_fetching_current_playback = false;
     }
   }
 
   fn poll_current_playback(&mut self) {
-    // Poll every 5 seconds
-    let poll_interval_ms = 5_000;
+    // Playback state is local over the mpv Unix socket: poll fast while a
+    // stream is loading so duration and initial position appear promptly, and
+    // every second during playback to keep progress and track transitions tight.
+    let poll_interval_ms = match &self.current_playback_context {
+      Some(context) if context.progress_ms.is_none() && context.is_playing => 300,
+      Some(_) => 1_000,
+      None => 5_000,
+    };
 
     let elapsed = self
       .instant_since_last_current_playback_poll
@@ -484,14 +390,12 @@ impl App {
   pub fn update_on_tick(&mut self) {
     self.poll_current_playback();
     if let Some(CurrentlyPlaybackContext {
-      item: Some(item),
+      item: Some(PlayingItem::Track(track)),
       progress_ms: Some(progress_ms),
       is_playing,
       ..
     }) = &self.current_playback_context
     {
-      // Update progress even when the song is not playing,
-      // because seeking is possible while paused
       let elapsed = if *is_playing {
         self
           .instant_since_last_current_playback_poll
@@ -501,12 +405,9 @@ impl App {
         0u128
       } + u128::from(*progress_ms);
 
-      let duration_ms = match item {
-        PlayingItem::Track(track) => track.duration_ms,
-        PlayingItem::Episode(episode) => episode.duration_ms,
-      };
+      let duration_ms = track.duration_ms;
 
-      if elapsed < u128::from(duration_ms) {
+      if duration_ms == 0 || elapsed < u128::from(duration_ms) {
         self.song_progress_ms = elapsed;
       } else {
         self.song_progress_ms = duration_ms.into();
@@ -516,13 +417,14 @@ impl App {
 
   pub fn seek_forwards(&mut self) {
     if let Some(CurrentlyPlaybackContext {
-      item: Some(item), ..
+      item: Some(PlayingItem::Track(track)),
+      ..
     }) = &self.current_playback_context
     {
-      let duration_ms = match item {
-        PlayingItem::Track(track) => track.duration_ms,
-        PlayingItem::Episode(episode) => episode.duration_ms,
-      };
+      let duration_ms = track.duration_ms;
+      if duration_ms == 0 {
+        return;
+      }
 
       let old_progress = match self.seek_ms {
         Some(seek_ms) => seek_ms,
@@ -539,6 +441,9 @@ impl App {
   }
 
   pub fn seek_backwards(&mut self) {
+    if self.current_playback_context.is_none() {
+      return;
+    }
     let old_progress = match self.seek_ms {
       Some(seek_ms) => seek_ms,
       None => self.song_progress_ms,
@@ -549,26 +454,6 @@ impl App {
       0u32
     };
     self.seek_ms = Some(new_progress as u128);
-  }
-
-  pub fn get_recommendations_for_seed(
-    &mut self,
-    seed_artists: Option<Vec<String>>,
-    seed_tracks: Option<Vec<String>>,
-    first_track: Option<FullTrack>,
-  ) {
-    let user_country = self.get_user_country();
-    self.dispatch(IoEvent::GetRecommendationsForSeed(
-      seed_artists,
-      seed_tracks,
-      Box::new(first_track),
-      user_country,
-    ));
-  }
-
-  pub fn get_recommendations_for_track_id(&mut self, id: String) {
-    let user_country = self.get_user_country();
-    self.dispatch(IoEvent::GetRecommendationsForTrackId(id, user_country));
   }
 
   pub fn increase_volume(&mut self) {
@@ -611,7 +496,7 @@ impl App {
     {
       self.dispatch(IoEvent::PausePlayback);
     } else {
-      // When no offset or uris are passed, spotify will resume current playback
+      // With no queue, the player simply resumes the current song.
       self.dispatch(IoEvent::StartPlayback(None, None, None));
     }
   }
@@ -679,26 +564,12 @@ impl App {
     };
 
     if let Some(CurrentlyPlaybackContext {
-      item: Some(item), ..
+      item: Some(PlayingItem::Track(track)),
+      ..
     }) = &self.current_playback_context
     {
-      match item {
-        PlayingItem::Track(track) => {
-          if let Err(e) = clipboard.set_text(format!(
-            "https://open.spotify.com/track/{}",
-            track.id.to_owned().unwrap_or_default()
-          )) {
-            self.handle_error(anyhow!("failed to set clipboard content: {}", e));
-          }
-        }
-        PlayingItem::Episode(episode) => {
-          if let Err(e) = clipboard.set_text(format!(
-            "https://open.spotify.com/episode/{}",
-            episode.id.to_owned()
-          )) {
-            self.handle_error(anyhow!("failed to set clipboard content: {}", e));
-          }
-        }
+      if let Err(e) = clipboard.set_text(track.url()) {
+        self.handle_error(anyhow!("failed to set clipboard content: {}", e));
       }
     }
   }
@@ -710,48 +581,35 @@ impl App {
     };
 
     if let Some(CurrentlyPlaybackContext {
-      item: Some(item), ..
+      item: Some(PlayingItem::Track(track)),
+      ..
     }) = &self.current_playback_context
     {
-      match item {
-        PlayingItem::Track(track) => {
-          if let Err(e) = clipboard.set_text(format!(
-            "https://open.spotify.com/album/{}",
-            track.album.id.to_owned().unwrap_or_default()
-          )) {
-            self.handle_error(anyhow!("failed to set clipboard content: {}", e));
-          }
-        }
-        PlayingItem::Episode(episode) => {
-          if let Err(e) = clipboard.set_text(format!(
-            "https://open.spotify.com/show/{}",
-            episode.show.id.to_owned()
-          )) {
-            self.handle_error(anyhow!("failed to set clipboard content: {}", e));
-          }
+      if !track.album.id.is_empty() {
+        if let Err(e) = clipboard.set_text(format!(
+          "https://music.youtube.com/browse/{}",
+          track.album.id
+        )) {
+          self.handle_error(anyhow!("failed to set clipboard content: {}", e));
         }
       }
     }
   }
 
-  pub fn set_saved_tracks_to_table(&mut self, saved_track_page: &Page<SavedTrack>) {
+  pub fn set_saved_tracks_to_table(&mut self, saved_track_page: &ContinuationPage<SavedTrack>) {
     self.dispatch(IoEvent::SetTracksToTable(
       saved_track_page
         .items
         .clone()
         .into_iter()
         .map(|item| item.track)
-        .collect::<Vec<FullTrack>>(),
+        .collect::<Vec<Song>>(),
     ));
   }
 
-  pub fn set_saved_artists_to_table(&mut self, saved_artists_page: &CursorBasedPage<FullArtist>) {
+  pub fn set_saved_artists_to_table(&mut self, saved_artists_page: &ContinuationPage<MusicArtist>) {
     self.dispatch(IoEvent::SetArtistsToTable(
-      saved_artists_page
-        .items
-        .clone()
-        .into_iter()
-        .collect::<Vec<FullArtist>>(),
+      saved_artists_page.items.clone(),
     ))
   }
 
@@ -768,8 +626,8 @@ impl App {
       }
       None => {
         if let Some(saved_artists) = &self.library.saved_artists.clone().get_results(None) {
-          if let Some(last_artist) = saved_artists.items.last() {
-            self.dispatch(IoEvent::GetFollowedArtists(Some(last_artist.id.clone())));
+          if let Some(continuation) = saved_artists.continuation.clone() {
+            self.dispatch(IoEvent::GetFollowedArtists(Some(continuation)));
           }
         }
       }
@@ -800,8 +658,9 @@ impl App {
       }
       None => {
         if let Some(saved_tracks) = &self.library.saved_tracks.get_results(None) {
-          let offset = Some(saved_tracks.offset + saved_tracks.limit);
-          self.dispatch(IoEvent::GetCurrentSavedTracks(offset));
+          if let Some(continuation) = saved_tracks.continuation.clone() {
+            self.dispatch(IoEvent::GetCurrentSavedTracks(Some(continuation)));
+          }
         }
       }
     }
@@ -819,7 +678,7 @@ impl App {
 
   pub fn shuffle(&mut self) {
     if let Some(context) = &self.current_playback_context.clone() {
-      self.dispatch(IoEvent::Shuffle(context.shuffle_state));
+      self.dispatch(IoEvent::Shuffle(!context.shuffle_state));
     };
   }
 
@@ -833,8 +692,9 @@ impl App {
       Some(_) => self.library.saved_albums.index += 1,
       None => {
         if let Some(saved_albums) = &self.library.saved_albums.get_results(None) {
-          let offset = Some(saved_albums.offset + saved_albums.limit);
-          self.dispatch(IoEvent::GetCurrentUserSavedAlbums(offset));
+          if let Some(continuation) = saved_albums.continuation.clone() {
+            self.dispatch(IoEvent::GetCurrentUserSavedAlbums(Some(continuation)));
+          }
         }
       }
     }
@@ -851,8 +711,8 @@ impl App {
       ActiveBlock::SearchResultBlock => {
         if let Some(albums) = &self.search_results.albums {
           if let Some(selected_index) = self.search_results.selected_album_index {
-            let selected_album = &albums.items[selected_index];
-            if let Some(album_id) = selected_album.id.clone() {
+            if let Some(selected_album) = albums.items.get(selected_index) {
+              let album_id = selected_album.id.clone();
               self.dispatch(IoEvent::CurrentUserSavedAlbumDelete(album_id));
             }
           }
@@ -869,9 +729,8 @@ impl App {
       ActiveBlock::ArtistBlock => {
         if let Some(artist) = &self.artist {
           if let Some(selected_album) = artist.albums.items.get(artist.selected_album_index) {
-            if let Some(album_id) = selected_album.id.clone() {
-              self.dispatch(IoEvent::CurrentUserSavedAlbumDelete(album_id));
-            }
+            let album_id = selected_album.id.clone();
+            self.dispatch(IoEvent::CurrentUserSavedAlbumDelete(album_id));
           }
         }
       }
@@ -884,8 +743,8 @@ impl App {
       ActiveBlock::SearchResultBlock => {
         if let Some(albums) = &self.search_results.albums {
           if let Some(selected_index) = self.search_results.selected_album_index {
-            let selected_album = &albums.items[selected_index];
-            if let Some(album_id) = selected_album.id.clone() {
+            if let Some(selected_album) = albums.items.get(selected_index) {
+              let album_id = selected_album.id.clone();
               self.dispatch(IoEvent::CurrentUserSavedAlbumAdd(album_id));
             }
           }
@@ -894,59 +753,12 @@ impl App {
       ActiveBlock::ArtistBlock => {
         if let Some(artist) = &self.artist {
           if let Some(selected_album) = artist.albums.items.get(artist.selected_album_index) {
-            if let Some(album_id) = selected_album.id.clone() {
-              self.dispatch(IoEvent::CurrentUserSavedAlbumAdd(album_id));
-            }
+            let album_id = selected_album.id.clone();
+            self.dispatch(IoEvent::CurrentUserSavedAlbumAdd(album_id));
           }
         }
       }
       _ => (),
-    }
-  }
-
-  pub fn get_current_user_saved_shows_next(&mut self) {
-    match self
-      .library
-      .saved_shows
-      .get_results(Some(self.library.saved_shows.index + 1))
-      .cloned()
-    {
-      Some(_) => self.library.saved_shows.index += 1,
-      None => {
-        if let Some(saved_shows) = &self.library.saved_shows.get_results(None) {
-          let offset = Some(saved_shows.offset + saved_shows.limit);
-          self.dispatch(IoEvent::GetCurrentUserSavedShows(offset));
-        }
-      }
-    }
-  }
-
-  pub fn get_current_user_saved_shows_previous(&mut self) {
-    if self.library.saved_shows.index > 0 {
-      self.library.saved_shows.index -= 1;
-    }
-  }
-
-  pub fn get_episode_table_next(&mut self, show_id: String) {
-    match self
-      .library
-      .show_episodes
-      .get_results(Some(self.library.show_episodes.index + 1))
-      .cloned()
-    {
-      Some(_) => self.library.show_episodes.index += 1,
-      None => {
-        if let Some(show_episodes) = &self.library.show_episodes.get_results(None) {
-          let offset = Some(show_episodes.offset + show_episodes.limit);
-          self.dispatch(IoEvent::GetCurrentShowEpisodes(show_id, offset));
-        }
-      }
-    }
-  }
-
-  pub fn get_episode_table_previous(&mut self) {
-    if self.library.show_episodes.index > 0 {
-      self.library.show_episodes.index -= 1;
     }
   }
 
@@ -955,9 +767,10 @@ impl App {
       ActiveBlock::SearchResultBlock => {
         if let Some(artists) = &self.search_results.artists {
           if let Some(selected_index) = self.search_results.selected_artists_index {
-            let selected_artist: &FullArtist = &artists.items[selected_index];
-            let artist_id = selected_artist.id.clone();
-            self.dispatch(IoEvent::UserUnfollowArtists(vec![artist_id]));
+            if let Some(selected_artist) = artists.items.get(selected_index) {
+              let artist_id = selected_artist.id.clone();
+              self.dispatch(IoEvent::UserUnfollowArtists(vec![artist_id]));
+            }
           }
         }
       }
@@ -971,9 +784,13 @@ impl App {
       }
       ActiveBlock::ArtistBlock => {
         if let Some(artist) = &self.artist {
-          let selected_artis = &artist.related_artists[artist.selected_related_artist_index];
-          let artist_id = selected_artis.id.clone();
-          self.dispatch(IoEvent::UserUnfollowArtists(vec![artist_id]));
+          if let Some(selected_artist) = artist
+            .related_artists
+            .get(artist.selected_related_artist_index)
+          {
+            let artist_id = selected_artist.id.clone();
+            self.dispatch(IoEvent::UserUnfollowArtists(vec![artist_id]));
+          }
         }
       }
       _ => (),
@@ -985,17 +802,22 @@ impl App {
       ActiveBlock::SearchResultBlock => {
         if let Some(artists) = &self.search_results.artists {
           if let Some(selected_index) = self.search_results.selected_artists_index {
-            let selected_artist: &FullArtist = &artists.items[selected_index];
-            let artist_id = selected_artist.id.clone();
-            self.dispatch(IoEvent::UserFollowArtists(vec![artist_id]));
+            if let Some(selected_artist) = artists.items.get(selected_index) {
+              let artist_id = selected_artist.id.clone();
+              self.dispatch(IoEvent::UserFollowArtists(vec![artist_id]));
+            }
           }
         }
       }
       ActiveBlock::ArtistBlock => {
         if let Some(artist) = &self.artist {
-          let selected_artis = &artist.related_artists[artist.selected_related_artist_index];
-          let artist_id = selected_artis.id.clone();
-          self.dispatch(IoEvent::UserFollowArtists(vec![artist_id]));
+          if let Some(selected_artist) = artist
+            .related_artists
+            .get(artist.selected_related_artist_index)
+          {
+            let artist_id = selected_artist.id.clone();
+            self.dispatch(IoEvent::UserFollowArtists(vec![artist_id]));
+          }
         }
       }
       _ => (),
@@ -1009,176 +831,53 @@ impl App {
       ..
     } = self.search_results
     {
-      let selected_playlist: &SimplifiedPlaylist = &playlists.items[selected_index];
-      let selected_id = selected_playlist.id.clone();
-      let selected_public = selected_playlist.public;
-      let selected_owner_id = selected_playlist.owner.id.clone();
-      self.dispatch(IoEvent::UserFollowPlaylist(
-        selected_owner_id,
-        selected_id,
-        selected_public,
-      ));
+      if let Some(selected_playlist) = playlists.items.get(selected_index) {
+        let selected_id = selected_playlist.id.clone();
+        self.dispatch(IoEvent::UserFollowPlaylist(selected_id));
+      }
     }
   }
 
   pub fn user_unfollow_playlist(&mut self) {
-    if let (Some(playlists), Some(selected_index), Some(user)) =
-      (&self.playlists, self.selected_playlist_index, &self.user)
+    if let (Some(playlists), Some(selected_index)) =
+      (&self.playlists, self.selected_playlist_index)
     {
-      let selected_playlist = &playlists.items[selected_index];
-      let selected_id = selected_playlist.id.clone();
-      let user_id = user.id.clone();
-      self.dispatch(IoEvent::UserUnfollowPlaylist(user_id, selected_id))
+      if let Some(selected_playlist) = playlists.items.get(selected_index) {
+        let selected_id = selected_playlist.id.clone();
+        self.dispatch(IoEvent::UserUnfollowPlaylist(selected_id))
+      }
     }
   }
 
   pub fn user_unfollow_playlist_search_result(&mut self) {
-    if let (Some(playlists), Some(selected_index), Some(user)) = (
+    if let (Some(playlists), Some(selected_index)) = (
       &self.search_results.playlists,
       self.search_results.selected_playlists_index,
-      &self.user,
     ) {
-      let selected_playlist = &playlists.items[selected_index];
-      let selected_id = selected_playlist.id.clone();
-      let user_id = user.id.clone();
-      self.dispatch(IoEvent::UserUnfollowPlaylist(user_id, selected_id))
-    }
-  }
-
-  pub fn user_follow_show(&mut self, block: ActiveBlock) {
-    match block {
-      ActiveBlock::SearchResultBlock => {
-        if let Some(shows) = &self.search_results.shows {
-          if let Some(selected_index) = self.search_results.selected_shows_index {
-            if let Some(show_id) = shows.items.get(selected_index).map(|item| item.id.clone()) {
-              self.dispatch(IoEvent::CurrentUserSavedShowAdd(show_id));
-            }
-          }
-        }
-      }
-      ActiveBlock::EpisodeTable => match self.episode_table_context {
-        EpisodeTableContext::Full => {
-          if let Some(selected_episode) = self.selected_show_full.clone() {
-            let show_id = selected_episode.show.id;
-            self.dispatch(IoEvent::CurrentUserSavedShowAdd(show_id));
-          }
-        }
-        EpisodeTableContext::Simplified => {
-          if let Some(selected_episode) = self.selected_show_simplified.clone() {
-            let show_id = selected_episode.show.id;
-            self.dispatch(IoEvent::CurrentUserSavedShowAdd(show_id));
-          }
-        }
-      },
-      _ => (),
-    }
-  }
-
-  pub fn user_unfollow_show(&mut self, block: ActiveBlock) {
-    match block {
-      ActiveBlock::Podcasts => {
-        if let Some(shows) = self.library.saved_shows.get_results(None) {
-          if let Some(selected_show) = shows.items.get(self.shows_list_index) {
-            let show_id = selected_show.show.id.clone();
-            self.dispatch(IoEvent::CurrentUserSavedShowDelete(show_id));
-          }
-        }
-      }
-      ActiveBlock::SearchResultBlock => {
-        if let Some(shows) = &self.search_results.shows {
-          if let Some(selected_index) = self.search_results.selected_shows_index {
-            let show_id = shows.items[selected_index].id.to_owned();
-            self.dispatch(IoEvent::CurrentUserSavedShowDelete(show_id));
-          }
-        }
-      }
-      ActiveBlock::EpisodeTable => match self.episode_table_context {
-        EpisodeTableContext::Full => {
-          if let Some(selected_episode) = self.selected_show_full.clone() {
-            let show_id = selected_episode.show.id;
-            self.dispatch(IoEvent::CurrentUserSavedShowDelete(show_id));
-          }
-        }
-        EpisodeTableContext::Simplified => {
-          if let Some(selected_episode) = self.selected_show_simplified.clone() {
-            let show_id = selected_episode.show.id;
-            self.dispatch(IoEvent::CurrentUserSavedShowDelete(show_id));
-          }
-        }
-      },
-      _ => (),
-    }
-  }
-
-  pub fn get_made_for_you(&mut self) {
-    // TODO: replace searches when relevant endpoint is added
-    const DISCOVER_WEEKLY: &str = "Discover Weekly";
-    const RELEASE_RADAR: &str = "Release Radar";
-    const ON_REPEAT: &str = "On Repeat";
-    const REPEAT_REWIND: &str = "Repeat Rewind";
-    const DAILY_DRIVE: &str = "Daily Drive";
-
-    if self.library.made_for_you_playlists.pages.is_empty() {
-      // We shouldn't be fetching all the results immediately - only load the data when the
-      // user selects the playlist
-      self.made_for_you_search_and_add(DISCOVER_WEEKLY);
-      self.made_for_you_search_and_add(RELEASE_RADAR);
-      self.made_for_you_search_and_add(ON_REPEAT);
-      self.made_for_you_search_and_add(REPEAT_REWIND);
-      self.made_for_you_search_and_add(DAILY_DRIVE);
-    }
-  }
-
-  fn made_for_you_search_and_add(&mut self, search_string: &str) {
-    let user_country = self.get_user_country();
-    self.dispatch(IoEvent::MadeForYouSearchAndAdd(
-      search_string.to_string(),
-      user_country,
-    ));
-  }
-
-  pub fn get_audio_analysis(&mut self) {
-    if let Some(CurrentlyPlaybackContext {
-      item: Some(item), ..
-    }) = &self.current_playback_context
-    {
-      match item {
-        PlayingItem::Track(track) => {
-          if self.get_current_route().id != RouteId::Analysis {
-            let uri = track.uri.clone();
-            self.dispatch(IoEvent::GetAudioAnalysis(uri));
-            self.push_navigation_stack(RouteId::Analysis, ActiveBlock::Analysis);
-          }
-        }
-        PlayingItem::Episode(_episode) => {
-          // No audio analysis available for podcast uris, so just default to the empty analysis
-          // view to avoid a 400 error code
-          self.push_navigation_stack(RouteId::Analysis, ActiveBlock::Analysis);
-        }
+      if let Some(selected_playlist) = playlists.items.get(selected_index) {
+        let selected_id = selected_playlist.id.clone();
+        self.dispatch(IoEvent::UserUnfollowPlaylist(selected_id))
       }
     }
   }
 
   pub fn repeat(&mut self) {
-    if let Some(context) = &self.current_playback_context.clone() {
-      self.dispatch(IoEvent::Repeat(context.repeat_state));
-    }
+    self.dispatch(IoEvent::Repeat);
   }
 
   pub fn get_artist(&mut self, artist_id: String, input_artist_name: String) {
-    let user_country = self.get_user_country();
-    self.dispatch(IoEvent::GetArtist(
-      artist_id,
-      input_artist_name,
-      user_country,
-    ));
+    self.dispatch(IoEvent::GetArtist(artist_id, input_artist_name));
   }
 
-  pub fn get_user_country(&self) -> Option<Country> {
-    self
-      .user
-      .to_owned()
-      .and_then(|user| Country::from_str(&user.country.unwrap_or_else(|| "".to_string())).ok())
+  pub fn play_songs(&mut self, songs: Vec<Song>, index: usize) {
+    if songs.is_empty() {
+      return;
+    }
+    self.dispatch(IoEvent::StartPlayback(None, Some(songs), Some(index)));
+  }
+
+  pub fn add_to_queue(&mut self, song: Song) {
+    self.dispatch(IoEvent::AddItemToQueue(song));
   }
 
   pub fn calculate_help_menu_offset(&mut self) {

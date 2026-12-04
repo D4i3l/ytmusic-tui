@@ -1,15 +1,15 @@
-name: spt-temp
+name: ytmusic-tui
 base: core18
-adopt-info: spotify-tui
-summary: Spotify TUI
+adopt-info: ytmusic-tui
+summary: YouTube Music TUI
 description: |
-  Spotify for the terminal written in Rust
+  YouTube Music for the terminal written in Rust
 
 grade: stable
 confinement: strict
 
 parts:
-  spotify-tui:
+  ytmusic-tui:
     plugin: rust
     source: .
     build-packages:
@@ -35,10 +35,10 @@ parts:
       snapcraftctl set-version "${VERSION}"
 
 apps:
-  spt-temp:
+  ytm:
     environment:
       LD_LIBRARY_PATH: $SNAP/usr/lib/$SNAPCRAFT_ARCH_TRIPLET/pulseaudio:$LD_LIBRARY_PATH
-    command: spt
+    command: ytm
     plugs:
       - desktop
       - network

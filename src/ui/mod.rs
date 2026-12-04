@@ -1,17 +1,13 @@
-pub mod audio_analysis;
 pub mod help;
 pub mod util;
 use super::{
   app::{
-    ActiveBlock, AlbumTableContext, App, ArtistBlock, EpisodeTableContext, RecommendationsContext,
-    RouteId, SearchResultBlock, LIBRARY_OPTIONS,
+    ActiveBlock, AlbumTableContext, App, ArtistBlock, RouteId, SearchResultBlock, LIBRARY_OPTIONS,
   },
   banner::BANNER,
 };
+use crate::ytmusic::models::{PlayingItem, RepeatState};
 use help::get_help_docs;
-use rspotify::model::show::ResumePoint;
-use rspotify::model::PlayingItem;
-use rspotify::senum::RepeatState;
 use tui::{
   backend::Backend,
   layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -30,11 +26,8 @@ pub enum TableId {
   Album,
   AlbumList,
   Artist,
-  Podcast,
   Song,
   RecentlyPlayed,
-  MadeForYou,
-  PodcastEpisodes,
 }
 
 #[derive(PartialEq)]
@@ -254,27 +247,14 @@ where
     RouteId::AlbumList => {
       draw_album_list(f, app, chunks[1]);
     }
-    RouteId::PodcastEpisodes => {
-      draw_show_episodes(f, app, chunks[1]);
-    }
     RouteId::Home => {
       draw_home(f, app, chunks[1]);
-    }
-    RouteId::MadeForYou => {
-      draw_made_for_you(f, app, chunks[1]);
     }
     RouteId::Artists => {
       draw_artist_table(f, app, chunks[1]);
     }
-    RouteId::Podcasts => {
-      draw_podcast_table(f, app, chunks[1]);
-    }
-    RouteId::Recommendations => {
-      draw_recommendations_table(f, app, chunks[1]);
-    }
+    RouteId::Recommendations => {}
     RouteId::Error => {} // This is handled as a "full screen" route in main.rs
-    RouteId::SelectedDevice => {} // This is handled as a "full screen" route in main.rs
-    RouteId::Analysis => {} // This is handled as a "full screen" route in main.rs
     RouteId::BasicView => {} // This is handled as a "full screen" route in main.rs
     RouteId::Dialog => {} // This is handled in the draw_dialog function in mod.rs
   };
@@ -389,7 +369,6 @@ where
       .and_then(|context| {
         context.item.and_then(|item| match item {
           PlayingItem::Track(track) => track.id,
-          PlayingItem::Episode(episode) => Some(episode.id),
         })
       })
       .unwrap_or_else(|| "".to_string());
@@ -465,10 +444,8 @@ where
         .iter()
         .map(|item| {
           let mut album_artist = String::new();
-          if let Some(album_id) = &item.id {
-            if app.saved_album_ids_set.contains(&album_id.to_owned()) {
-              album_artist.push_str(&app.user_config.padded_liked_icon());
-            }
+          if app.saved_album_ids_set.contains(&item.id) {
+            album_artist.push_str(&app.user_config.padded_liked_icon());
           }
           album_artist.push_str(&format!(
             "{} - {} ({})",
@@ -508,38 +485,6 @@ where
       &playlists,
       get_search_results_highlight_state(app, SearchResultBlock::PlaylistSearch),
       app.search_results.selected_playlists_index,
-    );
-  }
-
-  {
-    let podcasts_block = Layout::default()
-      .direction(Direction::Horizontal)
-      .constraints([Constraint::Percentage(100)].as_ref())
-      .split(chunks[2]);
-
-    let podcasts = match &app.search_results.shows {
-      Some(podcasts) => podcasts
-        .items
-        .iter()
-        .map(|item| {
-          let mut show_name = String::new();
-          if app.saved_show_ids_set.contains(&item.id.to_owned()) {
-            show_name.push_str(&app.user_config.padded_liked_icon());
-          }
-          show_name.push_str(&format!("{:} - {}", item.name, item.publisher));
-          show_name
-        })
-        .collect(),
-      None => vec![],
-    };
-    draw_selectable_list(
-      f,
-      app,
-      podcasts_block[0],
-      "Podcasts",
-      &podcasts,
-      get_search_results_highlight_state(app, SearchResultBlock::ShowSearch),
-      app.search_results.selected_shows_index,
     );
   }
 }
@@ -586,58 +531,6 @@ where
     app.artists_list_index,
     highlight_state,
   )
-}
-
-pub fn draw_podcast_table<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
-where
-  B: Backend,
-{
-  let header = TableHeader {
-    id: TableId::Podcast,
-    items: vec![
-      TableHeaderItem {
-        text: "Name",
-        width: get_percentage_width(layout_chunk.width, 2.0 / 5.0),
-        ..Default::default()
-      },
-      TableHeaderItem {
-        text: "Publisher(s)",
-        width: get_percentage_width(layout_chunk.width, 2.0 / 5.0),
-        ..Default::default()
-      },
-    ],
-  };
-
-  let current_route = app.get_current_route();
-
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::Podcasts,
-    current_route.hovered_block == ActiveBlock::Podcasts,
-  );
-
-  if let Some(saved_shows) = app.library.saved_shows.get_results(None) {
-    let items = saved_shows
-      .items
-      .iter()
-      .map(|show_page| TableItem {
-        id: show_page.show.id.to_owned(),
-        format: vec![
-          show_page.show.name.to_owned(),
-          show_page.show.publisher.to_owned(),
-        ],
-      })
-      .collect::<Vec<TableItem>>();
-
-    draw_table(
-      f,
-      app,
-      layout_chunk,
-      ("Podcasts", &header),
-      &items,
-      app.shows_list_index,
-      highlight_state,
-    )
-  };
 }
 
 pub fn draw_album_table<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
@@ -750,85 +643,6 @@ where
       highlight_state,
     );
   };
-}
-
-pub fn draw_recommendations_table<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
-where
-  B: Backend,
-{
-  let header = TableHeader {
-    id: TableId::Song,
-    items: vec![
-      TableHeaderItem {
-        id: ColumnId::Liked,
-        text: "",
-        width: 2,
-      },
-      TableHeaderItem {
-        id: ColumnId::Title,
-        text: "Title",
-        width: get_percentage_width(layout_chunk.width, 0.3),
-      },
-      TableHeaderItem {
-        text: "Artist",
-        width: get_percentage_width(layout_chunk.width, 0.3),
-        ..Default::default()
-      },
-      TableHeaderItem {
-        text: "Album",
-        width: get_percentage_width(layout_chunk.width, 0.3),
-        ..Default::default()
-      },
-      TableHeaderItem {
-        text: "Length",
-        width: get_percentage_width(layout_chunk.width, 0.1),
-        ..Default::default()
-      },
-    ],
-  };
-
-  let current_route = app.get_current_route();
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::TrackTable,
-    current_route.hovered_block == ActiveBlock::TrackTable,
-  );
-
-  let items = app
-    .track_table
-    .tracks
-    .iter()
-    .map(|item| TableItem {
-      id: item.id.clone().unwrap_or_else(|| "".to_string()),
-      format: vec![
-        "".to_string(),
-        item.name.to_owned(),
-        create_artist_string(&item.artists),
-        item.album.name.to_owned(),
-        millis_to_minutes(u128::from(item.duration_ms)),
-      ],
-    })
-    .collect::<Vec<TableItem>>();
-  // match RecommendedContext
-  let recommendations_ui = match &app.recommendations_context {
-    Some(RecommendationsContext::Song) => format!(
-      "Recommendations based on Song \'{}\'",
-      &app.recommendations_seed
-    ),
-    Some(RecommendationsContext::Artist) => format!(
-      "Recommendations based on Artist \'{}\'",
-      &app.recommendations_seed
-    ),
-    None => "Recommendations".to_string(),
-  };
-  draw_table(
-    f,
-    app,
-    layout_chunk,
-    (&recommendations_ui[..], &header),
-    &items,
-    app.track_table.selected_index,
-    highlight_state,
-  )
 }
 
 pub fn draw_song_table<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
@@ -944,7 +758,11 @@ where
   if let Some(current_playback_context) = &app.current_playback_context {
     if let Some(track_item) = &current_playback_context.item {
       let play_title = if current_playback_context.is_playing {
-        "Playing"
+        if current_playback_context.progress_ms.is_none() {
+          "Loading"
+        } else {
+          "Playing"
+        }
       } else {
         "Paused"
       };
@@ -992,11 +810,6 @@ where
           track.name.to_owned(),
           track.duration_ms,
         ),
-        PlayingItem::Episode(episode) => (
-          episode.id.to_owned(),
-          episode.name.to_owned(),
-          episode.duration_ms,
-        ),
       };
 
       let track_name = if app.liked_song_ids_set.contains(&item_id) {
@@ -1007,7 +820,6 @@ where
 
       let play_bar_text = match track_item {
         PlayingItem::Track(track) => create_artist_string(&track.artists),
-        PlayingItem::Episode(episode) => format!("{} - {}", episode.name, episode.show.name),
       };
 
       let lines = Text::from(Span::styled(
@@ -1080,18 +892,18 @@ where
       Style::default().fg(app.user_config.theme.text),
     )),
     Spans::from(Span::styled(
-      " 1. You have a Spotify Premium Account",
+      " 1. You have an authenticated YouTube Music session (cookies) for library features",
       Style::default().fg(app.user_config.theme.text),
     )),
     Spans::from(Span::styled(
-      " 2. Your playback device is active and selected - press `d` to go to device selection menu",
+      " 2. `mpv` and `yt-dlp` are installed and available on your PATH",
       Style::default().fg(app.user_config.theme.text),
     )),
     Spans::from(Span::styled(
-      " 3. If you're using spotifyd as a playback device, your device name must not contain spaces",
+      " 3. Your network can reach YouTube (stream URLs are resolved with `yt-dlp -g`)",
       Style::default().fg(app.user_config.theme.text),
     )),
-    Spans::from(Span::styled("Hint: a playback device must be either an official spotify client or a light weight alternative such as spotifyd",
+    Spans::from(Span::styled("Hint: playback is local - the TUI drives an mpv process and streams audio over HTTP",
         Style::default().fg(app.user_config.theme.hint)
         ),
     ),
@@ -1159,7 +971,7 @@ where
 
   let bottom_text_raw = format!(
     "{}{}",
-    "\nPlease report any bugs or missing features to https://github.com/Rigellute/spotify-tui\n\n",
+    "\nPlease report any bugs or missing features to https://github.com/dani/ytmusic-tui\n\n",
     clean_changelog
   );
   let bottom_text = Text::from(bottom_text_raw.as_str());
@@ -1204,7 +1016,6 @@ where
         if let Some(context) = &app.current_playback_context {
           let track_id = match &context.item {
             Some(PlayingItem::Track(track)) => track.id.to_owned(),
-            Some(PlayingItem::Episode(episode)) => Some(episode.id.to_owned()),
             _ => None,
           };
 
@@ -1233,10 +1044,8 @@ where
       .iter()
       .map(|item| {
         let mut album_artist = String::new();
-        if let Some(album_id) = &item.id {
-          if app.saved_album_ids_set.contains(&album_id.to_owned()) {
-            album_artist.push_str(&app.user_config.padded_liked_icon());
-          }
+        if app.saved_album_ids_set.contains(&item.id) {
+          album_artist.push_str(&app.user_config.padded_liked_icon());
         }
         album_artist.push_str(&format!(
           "{} - {} ({})",
@@ -1281,74 +1090,6 @@ where
       Some(artist.selected_related_artist_index),
     );
   };
-}
-
-pub fn draw_device_list<B>(f: &mut Frame<B>, app: &App)
-where
-  B: Backend,
-{
-  let chunks = Layout::default()
-    .direction(Direction::Vertical)
-    .constraints([Constraint::Percentage(20), Constraint::Percentage(80)].as_ref())
-    .margin(5)
-    .split(f.size());
-
-  let device_instructions: Vec<Spans> = vec![
-        "To play tracks, please select a device. ",
-        "Use `j/k` or up/down arrow keys to move up and down and <Enter> to select. ",
-        "Your choice here will be cached so you can jump straight back in when you next open `spotify-tui`. ",
-        "You can change the playback device at any time by pressing `d`.",
-    ].into_iter().map(|instruction| Spans::from(Span::raw(instruction))).collect();
-
-  let instructions = Paragraph::new(device_instructions)
-    .style(Style::default().fg(app.user_config.theme.text))
-    .wrap(Wrap { trim: true })
-    .block(
-      Block::default().borders(Borders::NONE).title(Span::styled(
-        "Welcome to spotify-tui!",
-        Style::default()
-          .fg(app.user_config.theme.active)
-          .add_modifier(Modifier::BOLD),
-      )),
-    );
-  f.render_widget(instructions, chunks[0]);
-
-  let no_device_message = Span::raw("No devices found: Make sure a device is active");
-
-  let items = match &app.devices {
-    Some(items) => {
-      if items.devices.is_empty() {
-        vec![ListItem::new(no_device_message)]
-      } else {
-        items
-          .devices
-          .iter()
-          .map(|device| ListItem::new(Span::raw(&device.name)))
-          .collect()
-      }
-    }
-    None => vec![ListItem::new(no_device_message)],
-  };
-
-  let mut state = ListState::default();
-  state.select(app.selected_device_index);
-  let list = List::new(items)
-    .block(
-      Block::default()
-        .title(Span::styled(
-          "Devices",
-          Style::default().fg(app.user_config.theme.active),
-        ))
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(app.user_config.theme.inactive)),
-    )
-    .style(Style::default().fg(app.user_config.theme.text))
-    .highlight_style(
-      Style::default()
-        .fg(app.user_config.theme.active)
-        .add_modifier(Modifier::BOLD),
-    );
-  f.render_stateful_widget(list, chunks[1], &mut state);
 }
 
 pub fn draw_album_list<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
@@ -1413,158 +1154,6 @@ where
       highlight_state,
     )
   };
-}
-
-pub fn draw_show_episodes<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
-where
-  B: Backend,
-{
-  let header = TableHeader {
-    id: TableId::PodcastEpisodes,
-    items: vec![
-      TableHeaderItem {
-        // Column to mark an episode as fully played
-        text: "",
-        width: 2,
-        ..Default::default()
-      },
-      TableHeaderItem {
-        text: "Date",
-        width: get_percentage_width(layout_chunk.width, 0.5 / 5.0) - 2,
-        ..Default::default()
-      },
-      TableHeaderItem {
-        text: "Name",
-        width: get_percentage_width(layout_chunk.width, 3.5 / 5.0),
-        id: ColumnId::Title,
-      },
-      TableHeaderItem {
-        text: "Duration",
-        width: get_percentage_width(layout_chunk.width, 1.0 / 5.0),
-        ..Default::default()
-      },
-    ],
-  };
-
-  let current_route = app.get_current_route();
-
-  let highlight_state = (
-    current_route.active_block == ActiveBlock::EpisodeTable,
-    current_route.hovered_block == ActiveBlock::EpisodeTable,
-  );
-
-  if let Some(episodes) = app.library.show_episodes.get_results(None) {
-    let items = episodes
-      .items
-      .iter()
-      .map(|episode| {
-        let (played_str, time_str) = match episode.resume_point {
-          Some(ResumePoint {
-            fully_played,
-            resume_position_ms,
-          }) => (
-            if fully_played {
-              " ✔".to_owned()
-            } else {
-              "".to_owned()
-            },
-            format!(
-              "{} / {}",
-              millis_to_minutes(u128::from(resume_position_ms)),
-              millis_to_minutes(u128::from(episode.duration_ms))
-            ),
-          ),
-          None => (
-            "".to_owned(),
-            millis_to_minutes(u128::from(episode.duration_ms)),
-          ),
-        };
-        TableItem {
-          id: episode.id.to_owned(),
-          format: vec![
-            played_str,
-            episode.release_date.to_owned(),
-            episode.name.to_owned(),
-            time_str,
-          ],
-        }
-      })
-      .collect::<Vec<TableItem>>();
-
-    let title = match &app.episode_table_context {
-      EpisodeTableContext::Simplified => match &app.selected_show_simplified {
-        Some(selected_show) => {
-          format!(
-            "{} by {}",
-            selected_show.show.name.to_owned(),
-            selected_show.show.publisher
-          )
-        }
-        None => "Episodes".to_owned(),
-      },
-      EpisodeTableContext::Full => match &app.selected_show_full {
-        Some(selected_show) => {
-          format!(
-            "{} by {}",
-            selected_show.show.name.to_owned(),
-            selected_show.show.publisher
-          )
-        }
-        None => "Episodes".to_owned(),
-      },
-    };
-
-    draw_table(
-      f,
-      app,
-      layout_chunk,
-      (&title, &header),
-      &items,
-      app.episode_list_index,
-      highlight_state,
-    );
-  };
-}
-
-pub fn draw_made_for_you<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
-where
-  B: Backend,
-{
-  let header = TableHeader {
-    id: TableId::MadeForYou,
-    items: vec![TableHeaderItem {
-      text: "Name",
-      width: get_percentage_width(layout_chunk.width, 2.0 / 5.0),
-      ..Default::default()
-    }],
-  };
-
-  if let Some(playlists) = &app.library.made_for_you_playlists.get_results(None) {
-    let items = playlists
-      .items
-      .iter()
-      .map(|playlist| TableItem {
-        id: playlist.id.to_owned(),
-        format: vec![playlist.name.to_owned()],
-      })
-      .collect::<Vec<TableItem>>();
-
-    let current_route = app.get_current_route();
-    let highlight_state = (
-      current_route.active_block == ActiveBlock::MadeForYou,
-      current_route.hovered_block == ActiveBlock::MadeForYou,
-    );
-
-    draw_table(
-      f,
-      app,
-      layout_chunk,
-      ("Made For You", &header),
-      &items,
-      app.made_for_you_index,
-      highlight_state,
-    );
-  }
 }
 
 pub fn draw_recently_played_table<B>(f: &mut Frame<B>, app: &App, layout_chunk: Rect)
@@ -1768,7 +1357,6 @@ fn draw_table<B>(
       PlayingItem::Track(track) => items
         .iter()
         .position(|item| track.id.to_owned().map(|id| id == item.id).unwrap_or(false)),
-      PlayingItem::Episode(episode) => items.iter().position(|item| episode.id == item.id),
     })
   });
 
@@ -1808,20 +1396,6 @@ fn draw_table<B>(
         if let Some(liked_idx) = header.get_index(ColumnId::Liked) {
           if app.liked_song_ids_set.contains(item.id.as_str()) {
             formatted_row[liked_idx] = app.user_config.padded_liked_icon();
-          }
-        }
-      }
-      TableId::PodcastEpisodes => {
-        if let Some(name_idx) = header.get_index(ColumnId::Title) {
-          if let Some(track_playing_offset_index) =
-            track_playing_index.and_then(|idx| idx.checked_sub(offset))
-          {
-            if i == track_playing_offset_index {
-              formatted_row[name_idx] = format!("▶ {}", &formatted_row[name_idx]);
-              style = Style::default()
-                .fg(app.user_config.theme.active)
-                .add_modifier(Modifier::BOLD);
-            }
           }
         }
       }

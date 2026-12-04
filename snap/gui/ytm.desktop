@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=YouTube Music TUI
+Exec=ytm
+Comment=YouTube Music for the terminal written in Rust
+Icon=${SNAP}/meta/gui/ytm.png
+Type=Application
+Terminal=true
+StartupNotify=false
+Categories=Music;

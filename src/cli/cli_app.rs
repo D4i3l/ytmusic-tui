@@ -1,14 +1,14 @@
 use crate::network::{IoEvent, Network};
 use crate::user_config::UserConfig;
+use crate::ytmusic::models::{CurrentlyPlaybackContext, PlayingItem, Song};
 
 use super::util::{Flag, Format, FormatType, JumpDirection, Type};
 
 use anyhow::{anyhow, Result};
 use rand::{thread_rng, Rng};
-use rspotify::model::{context::CurrentlyPlaybackContext, PlayingItem};
 
-pub struct CliApp<'a> {
-  pub net: Network<'a>,
+pub struct CliApp {
+  pub net: Network,
   pub config: UserConfig,
 }
 
@@ -16,8 +16,8 @@ pub struct CliApp<'a> {
 // I feel that async in a cli is not working
 // I just .await all processes and directly interact
 // by calling network.handle_network_event
-impl<'a> CliApp<'a> {
-  pub fn new(net: Network<'a>, config: UserConfig) -> Self {
+impl CliApp {
+  pub fn new(net: Network, config: UserConfig) -> Self {
     Self { net, config }
   }
 
@@ -43,7 +43,7 @@ impl<'a> CliApp<'a> {
     format.trim().to_string()
   }
 
-  // spt playback -t
+  // ytm playback -t
   pub async fn toggle_playback(&mut self) {
     let context = self.net.app.lock().await.current_playback_context.clone();
     if let Some(c) = context {
@@ -58,23 +58,15 @@ impl<'a> CliApp<'a> {
       .await;
   }
 
-  // spt pb --share-track (share the current playing song)
-  // Basically copy-pasted the 'copy_song_url' function
-  pub async fn share_track_or_episode(&mut self) -> Result<String> {
+  // ytm pb --share-track (share the current playing song)
+  pub async fn share_track(&mut self) -> Result<String> {
     let app = self.net.app.lock().await;
     if let Some(CurrentlyPlaybackContext {
       item: Some(item), ..
     }) = &app.current_playback_context
     {
       match item {
-        PlayingItem::Track(track) => Ok(format!(
-          "https://open.spotify.com/track/{}",
-          track.id.to_owned().unwrap_or_default()
-        )),
-        PlayingItem::Episode(episode) => Ok(format!(
-          "https://open.spotify.com/episode/{}",
-          episode.id.to_owned()
-        )),
+        PlayingItem::Track(track) => Ok(track.url()),
       }
     } else {
       Err(anyhow!(
@@ -83,57 +75,33 @@ impl<'a> CliApp<'a> {
     }
   }
 
-  // spt pb --share-album (share the current album)
-  // Basically copy-pasted the 'copy_album_url' function
-  pub async fn share_album_or_show(&mut self) -> Result<String> {
+  // ytm pb --share-album (share the current album)
+  pub async fn share_album(&mut self) -> Result<String> {
     let app = self.net.app.lock().await;
     if let Some(CurrentlyPlaybackContext {
       item: Some(item), ..
     }) = &app.current_playback_context
     {
       match item {
-        PlayingItem::Track(track) => Ok(format!(
-          "https://open.spotify.com/album/{}",
-          track.album.id.to_owned().unwrap_or_default()
-        )),
-        PlayingItem::Episode(episode) => Ok(format!(
-          "https://open.spotify.com/show/{}",
-          episode.show.id.to_owned()
-        )),
-      }
-    } else {
-      Err(anyhow!(
-        "failed to generate a shareable url for the current song"
-      ))
-    }
-  }
-
-  // spt ... -d ... (specify device to control)
-  pub async fn set_device(&mut self, name: String) -> Result<()> {
-    // Change the device if specified by user
-    let mut app = self.net.app.lock().await;
-    let mut device_index = 0;
-    if let Some(dp) = &app.devices {
-      for (i, d) in dp.devices.iter().enumerate() {
-        if d.name == name {
-          device_index = i;
-          // Save the id of the device
-          self
-            .net
-            .client_config
-            .set_device_id(d.id.clone())
-            .map_err(|_e| anyhow!("failed to use device with name '{}'", d.name))?;
+        PlayingItem::Track(track) => {
+          if track.album.id.is_empty() {
+            Err(anyhow!("current song has no album"))
+          } else {
+            Ok(format!(
+              "https://music.youtube.com/browse/{}",
+              track.album.id
+            ))
+          }
         }
       }
     } else {
-      // Error out if no device is available
-      return Err(anyhow!("no device available"));
+      Err(anyhow!(
+        "failed to generate a shareable url for the current song"
+      ))
     }
-    app.selected_device_index = Some(device_index);
-    Ok(())
   }
 
-  // spt query ... --limit LIMIT (set max search limit)
+  // ytm query ... --limit LIMIT (set max search limit)
   pub async fn update_query_limits(&mut self, max: String) -> Result<()> {
     let num = max
       .parse::<u32>()
@@ -168,7 +136,7 @@ impl<'a> CliApp<'a> {
     Ok(())
   }
 
-  // spt playback --next / --previous
+  // ytm playback --next / --previous
   pub async fn jump(&mut self, d: &JumpDirection) {
     match d {
       JumpDirection::Next => self.net.handle_network_event(IoEvent::NextTrack).await,
@@ -176,35 +144,17 @@ impl<'a> CliApp<'a> {
     }
   }
 
-  // spt query -l ...
+  // ytm query -l ...
   pub async fn list(&mut self, item: Type, format: &str) -> String {
+    let limit = self.net.large_search_limit as usize;
     match item {
-      Type::Device => {
-        if let Some(devices) = &self.net.app.lock().await.devices {
-          devices
-            .devices
-            .iter()
-            .map(|d| {
-              self.format_output(
-                format.to_string(),
-                vec![
-                  Format::Device(d.name.clone()),
-                  Format::Volume(d.volume_percent),
-                ],
-              )
-            })
-            .collect::<Vec<String>>()
-            .join("\n")
-        } else {
-          "No devices available".to_string()
-        }
-      }
       Type::Playlist => {
         self.net.handle_network_event(IoEvent::GetPlaylists).await;
         if let Some(playlists) = &self.net.app.lock().await.playlists {
           playlists
             .items
             .iter()
+            .take(limit)
             .map(|p| {
               self.format_output(
                 format.to_string(),
@@ -230,6 +180,7 @@ impl<'a> CliApp<'a> {
           .track_table
           .tracks
           .iter()
+          .take(limit)
           .map(|t| {
             self.format_output(
               format.to_string(),
@@ -246,30 +197,6 @@ impl<'a> CliApp<'a> {
       }
       // Enforced by clap
       _ => unreachable!(),
-    }
-  }
-
-  // spt playback --transfer DEVICE
-  pub async fn transfer_playback(&mut self, device: &str) -> Result<()> {
-    // Get the device id by name
-    let mut id = String::new();
-    if let Some(devices) = &self.net.app.lock().await.devices {
-      for d in &devices.devices {
-        if d.name == device {
-          id.push_str(d.id.as_str());
-          break;
-        }
-      }
-    };
-
-    if id.is_empty() {
-      Err(anyhow!("no device with name '{}'", device))
-    } else {
-      self
-        .net
-        .handle_network_event(IoEvent::TransferPlaybackToDevice(id.to_string()))
-        .await;
-      Ok(())
     }
   }
 
@@ -293,10 +220,9 @@ impl<'a> CliApp<'a> {
       {
         let duration = match item {
           PlayingItem::Track(track) => track.duration_ms,
-          PlayingItem::Episode(episode) => episode.duration_ms,
         };
 
-        (*ms as u32, duration)
+        (*ms, duration)
       } else {
         return Err(anyhow!("no context available"));
       }
@@ -335,7 +261,7 @@ impl<'a> CliApp<'a> {
     Ok(())
   }
 
-  // spt playback --like / --dislike / --shuffle / --repeat
+  // ytm playback --like / --dislike / --shuffle / --repeat
   pub async fn mark(&mut self, flag: Flag) -> Result<()> {
     let c = {
       let app = self.net.app.lock().await;
@@ -349,10 +275,7 @@ impl<'a> CliApp<'a> {
       Flag::Like(s) => {
         // Get the id of the current song
         let id = match c.item {
-          Some(i) => match i {
-            PlayingItem::Track(t) => t.id.ok_or_else(|| anyhow!("item has no id")),
-            PlayingItem::Episode(_) => Err(anyhow!("saving episodes not yet implemented")),
-          },
+          Some(PlayingItem::Track(t)) => Ok(t.video_id),
           None => Err(anyhow!("no item playing")),
         }?;
 
@@ -375,21 +298,18 @@ impl<'a> CliApp<'a> {
       Flag::Shuffle => {
         self
           .net
-          .handle_network_event(IoEvent::Shuffle(c.shuffle_state))
+          .handle_network_event(IoEvent::Shuffle(!c.shuffle_state))
           .await
       }
       Flag::Repeat => {
-        self
-          .net
-          .handle_network_event(IoEvent::Repeat(c.repeat_state))
-          .await;
+        self.net.handle_network_event(IoEvent::Repeat).await;
       }
     }
 
     Ok(())
   }
 
-  // spt playback -s
+  // ytm playback -s
   pub async fn get_status(&mut self, format: String) -> Result<String> {
     // Update info on current playback
     self
@@ -414,7 +334,7 @@ impl<'a> CliApp<'a> {
 
     let mut hs = match playing_item {
       PlayingItem::Track(track) => {
-        let id = track.id.clone().unwrap_or_default();
+        let id = track.video_id.clone();
         let mut hs = Format::from_type(FormatType::Track(Box::new(track.clone())));
         if let Some(ms) = context.progress_ms {
           hs.push(Format::Position((ms, track.duration_ms)))
@@ -426,84 +346,72 @@ impl<'a> CliApp<'a> {
         )));
         hs
       }
-      PlayingItem::Episode(episode) => {
-        let mut hs = Format::from_type(FormatType::Episode(Box::new(episode.clone())));
-        if let Some(ms) = context.progress_ms {
-          hs.push(Format::Position((ms, episode.duration_ms)))
-        }
-        hs.push(Format::Flags((
-          context.repeat_state,
-          context.shuffle_state,
-          false,
-        )));
-        hs
-      }
     };
 
-    hs.push(Format::Device(context.device.name));
     hs.push(Format::Volume(context.device.volume_percent));
     hs.push(Format::Playing(context.is_playing));
 
     Ok(self.format_output(format, hs))
   }
 
-  // spt play -u URI
+  // ytm play -u URI
   pub async fn play_uri(&mut self, uri: String, queue: bool, random: bool) {
-    let offset = if random {
-      // Only works with playlists for now
-      if uri.contains("spotify:playlist:") {
-        let id = uri.split(':').last().unwrap();
-        match self.net.spotify.playlist(id, None, None).await {
-          Ok(p) => {
-            let num = p.tracks.total;
-            Some(thread_rng().gen_range(0..num) as usize)
+    if let Some(video_id) = parse_video_id(&uri) {
+      let song = Song::from_video_id(video_id);
+      if queue {
+        self
+          .net
+          .handle_network_event(IoEvent::AddItemToQueue(song))
+          .await;
+      } else {
+        self
+          .net
+          .handle_network_event(IoEvent::StartPlayback(None, Some(vec![song]), Some(0)))
+          .await;
+      }
+      return;
+    }
+
+    if let Some(playlist_id) = parse_playlist_id(&uri) {
+      let offset = if random {
+        match self.net.client.browse_playlist(&playlist_id, None).await {
+          Ok(songs) => {
+            let num = songs.items.len();
+            if num == 0 {
+              None
+            } else {
+              Some(thread_rng().gen_range(0..num))
+            }
           }
           Err(e) => {
-            self
-              .net
-              .app
-              .lock()
-              .await
-              .handle_error(anyhow!(e.to_string()));
+            self.net.app.lock().await.handle_error(anyhow!(e.to_string()));
             return;
           }
         }
       } else {
         None
-      }
-    } else {
-      None
-    };
+      };
 
-    if uri.contains("spotify:track:") {
-      if queue {
-        self
-          .net
-          .handle_network_event(IoEvent::AddItemToQueue(uri))
-          .await;
-      } else {
-        self
-          .net
-          .handle_network_event(IoEvent::StartPlayback(
-            None,
-            Some(vec![uri.clone()]),
-            Some(0),
-          ))
-          .await;
-      }
-    } else {
       self
         .net
-        .handle_network_event(IoEvent::StartPlayback(Some(uri.clone()), None, offset))
+        .handle_network_event(IoEvent::StartPlayback(Some(playlist_id), None, offset))
+        .await;
+      return;
+    }
+
+    if let Some(browse_id) = parse_browse_id(&uri) {
+      self
+        .net
+        .handle_network_event(IoEvent::StartPlayback(Some(browse_id), None, None))
         .await;
     }
   }
 
-  // spt play -n NAME ...
+  // ytm play -n NAME ...
   pub async fn play(&mut self, name: String, item: Type, queue: bool, random: bool) -> Result<()> {
     self
       .net
-      .handle_network_event(IoEvent::GetSearchResults(name.clone(), None))
+      .handle_network_event(IoEvent::GetSearchResults(name.clone()))
       .await;
     // Get the uri of the first found
     // item + the offset or return an error message
@@ -512,18 +420,19 @@ impl<'a> CliApp<'a> {
       match item {
         Type::Track => {
           if let Some(r) = &results.tracks {
-            r.items[0].uri.clone()
+            match r.items.first() {
+              Some(song) => song.url(),
+              None => return Err(anyhow!("no tracks with name '{}'", name)),
+            }
           } else {
             return Err(anyhow!("no tracks with name '{}'", name));
           }
         }
         Type::Album => {
           if let Some(r) = &results.albums {
-            let album = &r.items[0];
-            if let Some(uri) = &album.uri {
-              uri.clone()
-            } else {
-              return Err(anyhow!("album {} has no uri", album.name));
+            match r.items.first() {
+              Some(album) => format!("https://music.youtube.com/browse/{}", album.id),
+              None => return Err(anyhow!("no albums with name '{}'", name)),
             }
           } else {
             return Err(anyhow!("no albums with name '{}'", name));
@@ -531,23 +440,20 @@ impl<'a> CliApp<'a> {
         }
         Type::Artist => {
           if let Some(r) = &results.artists {
-            r.items[0].uri.clone()
+            match r.items.first() {
+              Some(artist) => format!("https://music.youtube.com/channel/{}", artist.id),
+              None => return Err(anyhow!("no artists with name '{}'", name)),
+            }
           } else {
             return Err(anyhow!("no artists with name '{}'", name));
           }
         }
-        Type::Show => {
-          if let Some(r) = &results.shows {
-            r.items[0].uri.clone()
-          } else {
-            return Err(anyhow!("no shows with name '{}'", name));
-          }
-        }
         Type::Playlist => {
           if let Some(r) = &results.playlists {
-            let p = &r.items[0];
-            // For a random song, create a random offset
-            p.uri.clone()
+            match r.items.first() {
+              Some(p) => p.url(),
+              None => return Err(anyhow!("no playlists with name '{}'", name)),
+            }
           } else {
             return Err(anyhow!("no playlists with name '{}'", name));
           }
@@ -562,11 +468,11 @@ impl<'a> CliApp<'a> {
     Ok(())
   }
 
-  // spt query -s SEARCH ...
+  // ytm query -s SEARCH ...
   pub async fn query(&mut self, search: String, format: String, item: Type) -> String {
     self
       .net
-      .handle_network_event(IoEvent::GetSearchResults(search.clone(), None))
+      .handle_network_event(IoEvent::GetSearchResults(search.clone()))
       .await;
 
     let app = self.net.app.lock().await;
@@ -622,23 +528,6 @@ impl<'a> CliApp<'a> {
           format!("no artists with name '{}'", search)
         }
       }
-      Type::Show => {
-        if let Some(results) = &app.search_results.shows {
-          results
-            .items
-            .iter()
-            .map(|r| {
-              self.format_output(
-                format.clone(),
-                Format::from_type(FormatType::Show(Box::new(r.clone()))),
-              )
-            })
-            .collect::<Vec<String>>()
-            .join("\n")
-        } else {
-          format!("no shows with name '{}'", search)
-        }
-      }
       Type::Album => {
         if let Some(results) = &app.search_results.albums {
           results
@@ -660,4 +549,54 @@ impl<'a> CliApp<'a> {
       _ => unreachable!(),
     }
   }
+}
+
+fn query_param(input: &str, name: &str) -> Option<String> {
+  let query = input.split('?').nth(1)?;
+  let query = query.split('#').next().unwrap_or(query);
+  for pair in query.split('&') {
+    let mut pieces = pair.splitn(2, '=');
+    let key = pieces.next()?;
+    if key == name {
+      let value = pieces.next().unwrap_or_default();
+      if !value.is_empty() {
+        return Some(value.to_string());
+      }
+    }
+  }
+  None
+}
+
+fn parse_video_id(input: &str) -> Option<String> {
+  if let Some(id) = query_param(input, "v") {
+    return Some(id);
+  }
+  if let Some(rest) = input
+    .strip_prefix("https://youtu.be/")
+    .or_else(|| input.strip_prefix("http://youtu.be/"))
+  {
+    let id = rest.split('?').next().unwrap_or(rest);
+    let id = id.split('#').next().unwrap_or(id);
+    if !id.is_empty() {
+      return Some(id.to_string());
+    }
+  }
+  None
+}
+
+fn parse_playlist_id(input: &str) -> Option<String> {
+  query_param(input, "list")
+}
+
+fn parse_browse_id(input: &str) -> Option<String> {
+  for marker in &["/browse/", "/channel/"] {
+    if let Some(index) = input.find(marker) {
+      let rest = &input[index + marker.len()..];
+      let id = rest.split(|c| c == '?' || c == '#' || c == '/').next()?;
+      if !id.is_empty() {
+        return Some(id.to_string());
+      }
+    }
+  }
+  None
 }

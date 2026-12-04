@@ -1,31 +1,26 @@
 mod album_list;
 mod album_tracks;
-mod analysis;
 mod artist;
 mod artists;
 mod basic_view;
 mod common_key_events;
 mod dialog;
 mod empty;
-mod episode_table;
 mod error_screen;
 mod help_menu;
 mod home;
 mod input;
 mod library;
-mod made_for_you;
 mod playbar;
 mod playlist;
-mod podcasts;
 mod recently_played;
 mod search_results;
-mod select_device;
 mod track_table;
 
 use super::app::{ActiveBlock, App, ArtistBlock, RouteId, SearchResultBlock};
 use crate::event::Key;
 use crate::network::IoEvent;
-use rspotify::model::{context::CurrentlyPlaybackContext, PlayingItem};
+use crate::ytmusic::models::{ContextType, CurrentlyPlaybackContext, PlayingItem};
 
 pub use input::handler as input_handler;
 
@@ -43,9 +38,6 @@ pub fn handle_app(key: Key, app: &mut App) {
     }
     _ if key == app.user_config.keys.jump_to_context => {
       handle_jump_to_context(app);
-    }
-    _ if key == app.user_config.keys.manage_devices => {
-      app.dispatch(IoEvent::GetDevices);
     }
     _ if key == app.user_config.keys.decrease_volume => {
       app.decrease_volume();
@@ -88,9 +80,6 @@ pub fn handle_app(key: Key, app: &mut App) {
     _ if key == app.user_config.keys.copy_album_url => {
       app.copy_album_url();
     }
-    _ if key == app.user_config.keys.audio_analysis => {
-      app.get_audio_analysis();
-    }
     _ if key == app.user_config.keys.basic_view => {
       app.push_navigation_stack(RouteId::BasicView, ActiveBlock::BasicView);
     }
@@ -102,9 +91,6 @@ pub fn handle_app(key: Key, app: &mut App) {
 fn handle_block_events(key: Key, app: &mut App) {
   let current_route = app.get_current_route();
   match current_route.active_block {
-    ActiveBlock::Analysis => {
-      analysis::handler(key, app);
-    }
     ActiveBlock::ArtistBlock => {
       artist::handler(key, app);
     }
@@ -117,17 +103,11 @@ fn handle_block_events(key: Key, app: &mut App) {
     ActiveBlock::TrackTable => {
       track_table::handler(key, app);
     }
-    ActiveBlock::EpisodeTable => {
-      episode_table::handler(key, app);
-    }
     ActiveBlock::HelpMenu => {
       help_menu::handler(key, app);
     }
     ActiveBlock::Error => {
       error_screen::handler(key, app);
-    }
-    ActiveBlock::SelectDevice => {
-      select_device::handler(key, app);
     }
     ActiveBlock::SearchResultBlock => {
       search_results::handler(key, app);
@@ -152,12 +132,6 @@ fn handle_block_events(key: Key, app: &mut App) {
     }
     ActiveBlock::Artists => {
       artists::handler(key, app);
-    }
-    ActiveBlock::MadeForYou => {
-      made_for_you::handler(key, app);
-    }
-    ActiveBlock::Podcasts => {
-      podcasts::handler(key, app);
     }
     ActiveBlock::PlayBar => {
       playbar::handler(key, app);
@@ -187,8 +161,6 @@ fn handle_escape(app: &mut App) {
     ActiveBlock::Dialog(_) => {
       app.pop_navigation_stack();
     }
-    // These are global views that have no active/inactive distinction so do nothing
-    ActiveBlock::SelectDevice | ActiveBlock::Analysis => {}
     _ => {
       app.set_current_route_state(Some(ActiveBlock::Empty), None);
     }
@@ -199,12 +171,10 @@ fn handle_jump_to_context(app: &mut App) {
   if let Some(current_playback_context) = &app.current_playback_context {
     if let Some(play_context) = current_playback_context.context.clone() {
       match play_context._type {
-        rspotify::senum::Type::Album => handle_jump_to_album(app),
-        rspotify::senum::Type::Artist => handle_jump_to_artist_album(app),
-        rspotify::senum::Type::Playlist => {
-          app.dispatch(IoEvent::GetPlaylistTracks(play_context.uri, 0))
-        }
-        _ => {}
+        ContextType::Album => app.dispatch(IoEvent::GetAlbum(play_context.uri)),
+        ContextType::Artist => handle_jump_to_artist_album(app),
+        ContextType::Playlist => app.dispatch(IoEvent::GetPlaylistTracks(play_context.uri, None)),
+        ContextType::Song => handle_jump_to_album(app),
       }
     }
   }
@@ -217,10 +187,9 @@ fn handle_jump_to_album(app: &mut App) {
   {
     match item {
       PlayingItem::Track(track) => {
-        app.dispatch(IoEvent::GetAlbumTracks(Box::new(track.album)));
-      }
-      PlayingItem::Episode(episode) => {
-        app.dispatch(IoEvent::GetShowEpisodes(Box::new(episode.show)));
+        if !track.album.id.is_empty() {
+          app.dispatch(IoEvent::GetAlbum(track.album.id));
+        }
       }
     };
   }
@@ -235,14 +204,11 @@ fn handle_jump_to_artist_album(app: &mut App) {
     match item {
       PlayingItem::Track(track) => {
         if let Some(artist) = track.artists.first() {
-          if let Some(artist_id) = artist.id.clone() {
-            app.get_artist(artist_id, artist.name.clone());
+          if !artist.id.is_empty() {
+            app.get_artist(artist.id.clone(), artist.name.clone());
             app.push_navigation_stack(RouteId::Artist, ActiveBlock::ArtistBlock);
           }
         }
-      }
-      PlayingItem::Episode(_episode) => {
-        // Do nothing for episode (yet!)
       }
     }
   };

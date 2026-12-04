@@ -1,13 +1,7 @@
 use clap::ArgMatches;
-use rspotify::{
-  model::{
-    album::SimplifiedAlbum, artist::FullArtist, artist::SimplifiedArtist,
-    playlist::SimplifiedPlaylist, show::FullEpisode, show::SimplifiedShow, track::FullTrack,
-  },
-  senum::RepeatState,
-};
 
 use crate::user_config::UserConfig;
+use crate::ytmusic::models::{Album, Artist, Playlist, RepeatState, Song};
 
 // Possible types to list or search
 #[derive(Debug)]
@@ -16,8 +10,6 @@ pub enum Type {
   Track,
   Artist,
   Album,
-  Show,
-  Device,
   Liked,
 }
 
@@ -31,8 +23,6 @@ impl Type {
       Self::Artist
     } else if m.is_present("album") {
       Self::Album
-    } else if m.is_present("show") {
-      Self::Show
     }
     // Enforced by clap
     else {
@@ -49,8 +39,6 @@ impl Type {
       Self::Artist
     } else if m.is_present("albums") {
       Self::Album
-    } else if m.is_present("shows") {
-      Self::Show
     }
     // Enforced by clap
     else {
@@ -61,8 +49,6 @@ impl Type {
   pub fn list_from_matches(m: &ArgMatches<'_>) -> Self {
     if m.is_present("playlists") {
       Self::Playlist
-    } else if m.is_present("devices") {
-      Self::Device
     } else if m.is_present("liked") {
       Self::Liked
     }
@@ -133,12 +119,10 @@ impl JumpDirection {
 // Boxing was proposed by cargo clippy
 // to reduce the size of this enum
 pub enum FormatType {
-  Album(Box<SimplifiedAlbum>),
-  Artist(Box<FullArtist>),
-  Playlist(Box<SimplifiedPlaylist>),
-  Track(Box<FullTrack>),
-  Episode(Box<FullEpisode>),
-  Show(Box<SimplifiedShow>),
+  Album(Box<Album>),
+  Artist(Box<Artist>),
+  Playlist(Box<Playlist>),
+  Track(Box<Song>),
 }
 
 // Types that can be formatted
@@ -148,9 +132,7 @@ pub enum Format {
   Artist(String),
   Playlist(String),
   Track(String),
-  Show(String),
   Uri(String),
-  Device(String),
   Volume(u32),
   // Current position, duration
   Position((u32, u32)),
@@ -159,7 +141,7 @@ pub enum Format {
   Playing(bool),
 }
 
-pub fn join_artists(a: Vec<SimplifiedArtist>) -> String {
+pub fn join_artists(a: &[crate::ytmusic::models::ArtistRef]) -> String {
   a.iter()
     .map(|l| l.name.clone())
     .collect::<Vec<String>>()
@@ -171,35 +153,27 @@ impl Format {
   pub fn from_type(t: FormatType) -> Vec<Self> {
     match t {
       FormatType::Album(a) => {
-        let joined_artists = join_artists(a.artists.clone());
-        let mut vec = vec![Self::Album(a.name), Self::Artist(joined_artists)];
-        if let Some(uri) = a.uri {
-          vec.push(Self::Uri(uri));
-        }
-        vec
-      }
-      FormatType::Artist(a) => vec![Self::Artist(a.name), Self::Uri(a.uri)],
-      FormatType::Playlist(p) => vec![Self::Playlist(p.name), Self::Uri(p.uri)],
-      FormatType::Track(t) => {
-        let joined_artists = join_artists(t.artists.clone());
+        let joined_artists = join_artists(&a.artists);
         vec![
-          Self::Album(t.album.name),
+          Self::Album(a.name.clone()),
           Self::Artist(joined_artists),
-          Self::Track(t.name),
-          Self::Uri(t.uri),
+          Self::Uri(a.url()),
         ]
       }
-      FormatType::Show(r) => vec![
-        Self::Artist(r.publisher),
-        Self::Show(r.name),
-        Self::Uri(r.uri),
+      FormatType::Artist(a) => vec![
+        Self::Artist(a.name.clone()),
+        Self::Uri(format!("https://music.youtube.com/channel/{}", a.id)),
       ],
-      FormatType::Episode(e) => vec![
-        Self::Show(e.show.name),
-        Self::Artist(e.show.publisher),
-        Self::Track(e.name),
-        Self::Uri(e.uri),
-      ],
+      FormatType::Playlist(p) => vec![Self::Playlist(p.name.clone()), Self::Uri(p.url())],
+      FormatType::Track(t) => {
+        let joined_artists = join_artists(&t.artists);
+        vec![
+          Self::Album(t.album.name.clone()),
+          Self::Artist(joined_artists),
+          Self::Track(t.name.clone()),
+          Self::Uri(t.url()),
+        ]
+      }
     }
   }
 
@@ -210,9 +184,7 @@ impl Format {
       Self::Artist(s) => s.clone(),
       Self::Playlist(s) => s.clone(),
       Self::Track(s) => s.clone(),
-      Self::Show(s) => s.clone(),
       Self::Uri(s) => s.clone(),
-      Self::Device(s) => s.clone(),
       // Because this match statements
       // needs to return a &String, I have to do it this way
       Self::Volume(s) => s.to_string(),
@@ -261,9 +233,7 @@ impl Format {
       Self::Artist(_) => "%a",
       Self::Playlist(_) => "%p",
       Self::Track(_) => "%t",
-      Self::Show(_) => "%h",
       Self::Uri(_) => "%u",
-      Self::Device(_) => "%d",
       Self::Volume(_) => "%v",
       Self::Position(_) => "%r",
       Self::Flags(_) => "%f",

@@ -75,7 +75,7 @@ pub fn on_middle_press_handler<T>(selection_data: &[T]) -> usize {
 }
 
 pub fn on_low_press_handler<T>(selection_data: &[T]) -> usize {
-  selection_data.len() - 1
+  selection_data.len().saturating_sub(1)
 }
 
 pub fn handle_right_event(app: &mut App) {
@@ -90,23 +90,8 @@ pub fn handle_right_event(app: &mut App) {
       RouteId::TrackTable => {
         app.set_current_route_state(Some(ActiveBlock::TrackTable), Some(ActiveBlock::TrackTable));
       }
-      RouteId::Podcasts => {
-        app.set_current_route_state(Some(ActiveBlock::Podcasts), Some(ActiveBlock::Podcasts));
-      }
-      RouteId::Recommendations => {
-        app.set_current_route_state(Some(ActiveBlock::TrackTable), Some(ActiveBlock::TrackTable));
-      }
       RouteId::AlbumList => {
         app.set_current_route_state(Some(ActiveBlock::AlbumList), Some(ActiveBlock::AlbumList));
-      }
-      RouteId::PodcastEpisodes => {
-        app.set_current_route_state(
-          Some(ActiveBlock::EpisodeTable),
-          Some(ActiveBlock::EpisodeTable),
-        );
-      }
-      RouteId::MadeForYou => {
-        app.set_current_route_state(Some(ActiveBlock::MadeForYou), Some(ActiveBlock::MadeForYou));
       }
       RouteId::Artists => {
         app.set_current_route_state(Some(ActiveBlock::Artists), Some(ActiveBlock::Artists));
@@ -130,11 +115,12 @@ pub fn handle_right_event(app: &mut App) {
       RouteId::Home => {
         app.set_current_route_state(Some(ActiveBlock::Home), Some(ActiveBlock::Home));
       }
-      RouteId::SelectedDevice => {}
       RouteId::Error => {}
-      RouteId::Analysis => {}
       RouteId::BasicView => {}
       RouteId::Dialog => {}
+      RouteId::Recommendations => {
+        app.set_current_route_state(Some(ActiveBlock::TrackTable), Some(ActiveBlock::TrackTable));
+      }
     },
     _ => {}
   };

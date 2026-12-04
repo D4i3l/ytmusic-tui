@@ -13,38 +13,15 @@ use clap::ArgMatches;
 pub async fn handle_matches(
   matches: &ArgMatches<'_>,
   cmd: String,
-  net: Network<'_>,
+  net: Network,
   config: UserConfig,
 ) -> Result<String> {
   let mut cli = CliApp::new(net, config);
 
-  cli.net.handle_network_event(IoEvent::GetDevices).await;
   cli
     .net
     .handle_network_event(IoEvent::GetCurrentPlayback)
     .await;
-
-  let devices_list = match &cli.net.app.lock().await.devices {
-    Some(p) => p
-      .devices
-      .iter()
-      .map(|d| d.id.clone())
-      .collect::<Vec<String>>(),
-    None => Vec::new(),
-  };
-
-  // If the device_id is not specified, select the first available device
-  let device_id = cli.net.client_config.device_id.clone();
-  if device_id.is_none() || !devices_list.contains(&device_id.unwrap()) {
-    // Select the first device available
-    if let Some(d) = devices_list.get(0) {
-      cli.net.client_config.set_device_id(d.clone())?;
-    }
-  }
-
-  if let Some(d) = matches.value_of("device") {
-    cli.set_device(d.to_string()).await?;
-  }
 
   // Evalute the subcommand
   let output = match cmd.as_str() {
@@ -53,18 +30,15 @@ pub async fn handle_matches(
 
       // Commands that are 'single'
       if matches.is_present("share-track") {
-        return cli.share_track_or_episode().await;
+        return cli.share_track().await;
       } else if matches.is_present("share-album") {
-        return cli.share_album_or_show().await;
+        return cli.share_album().await;
       }
 
       // Run the action, and print out the status
       // No 'else if's because multiple different commands are possible
       if matches.is_present("toggle") {
         cli.toggle_playback().await;
-      }
-      if let Some(d) = matches.value_of("transfer") {
-        cli.transfer_playback(d).await?;
       }
       // Multiple flags are possible
       if matches.is_present("flags") {
@@ -107,8 +81,6 @@ pub async fn handle_matches(
       let format = matches.value_of("format").unwrap().to_string();
 
       // Update the limits for the list and search functions
-      // I think the small and big search limits are very confusing
-      // so I just set them both to max, is this okay?
       if let Some(max) = matches.value_of("limit") {
         cli.update_query_limits(max.to_string()).await?;
       }
@@ -120,8 +92,6 @@ pub async fn handle_matches(
       let format = matches.value_of("format").unwrap().to_string();
 
       // Update the limits for the list and search functions
-      // I think the small and big search limits are very confusing
-      // so I just set them both to max, is this okay?
       if let Some(max) = matches.value_of("limit") {
         cli.update_query_limits(max.to_string()).await?;
       }

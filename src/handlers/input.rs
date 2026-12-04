@@ -103,63 +103,96 @@ fn process_input(app: &mut App, input: String) {
   // On searching for a track, clear the playlist selection
   app.selected_playlist_index = Some(0);
 
-  if attempt_process_uri(app, &input, "https://open.spotify.com/", "/")
-    || attempt_process_uri(app, &input, "spotify:", ":")
-  {
+  if attempt_process_url(app, &input) {
     return;
   }
 
   // Default fallback behavior: treat the input as a raw search phrase.
-  app.dispatch(IoEvent::GetSearchResults(input, app.get_user_country()));
+  app.dispatch(IoEvent::GetSearchResults(input));
   app.push_navigation_stack(RouteId::Search, ActiveBlock::SearchResultBlock);
 }
 
-fn spotify_resource_id(base: &str, uri: &str, sep: &str, resource_type: &str) -> (String, bool) {
-  let uri_prefix = format!("{}{}{}", base, resource_type, sep);
-  let id_string_with_query_params = uri.trim_start_matches(&uri_prefix);
-  let query_idx = id_string_with_query_params
-    .find('?')
-    .unwrap_or_else(|| id_string_with_query_params.len());
-  let id_string = id_string_with_query_params[0..query_idx].to_string();
-  // If the lengths aren't equal, we must have found a match.
-  let matched = id_string_with_query_params.len() != uri.len() && id_string.len() != uri.len();
-  (id_string, matched)
+fn is_youtube_url(input: &str) -> bool {
+  input.contains("music.youtube.com") || input.starts_with("https://youtu.be/")
 }
 
-// Returns true if the input was successfully processed as a Spotify URI.
-fn attempt_process_uri(app: &mut App, input: &str, base: &str, sep: &str) -> bool {
-  let (album_id, matched) = spotify_resource_id(base, input, sep, "album");
-  if matched {
-    app.dispatch(IoEvent::GetAlbum(album_id));
+/// Returns true if the input was successfully processed as a YouTube Music URL.
+fn attempt_process_url(app: &mut App, input: &str) -> bool {
+  if !is_youtube_url(input) {
+    return false;
+  }
+
+  if let Some(video_id) = youtube_video_id(input) {
+    app.dispatch(IoEvent::GetAlbumForTrack(video_id));
     return true;
   }
 
-  let (artist_id, matched) = spotify_resource_id(base, input, sep, "artist");
-  if matched {
-    app.get_artist(artist_id, "".to_string());
-    app.push_navigation_stack(RouteId::Artist, ActiveBlock::ArtistBlock);
+  if let Some(playlist_id) = youtube_playlist_id(input) {
+    app.dispatch(IoEvent::GetPlaylistTracks(playlist_id, None));
     return true;
   }
 
-  let (track_id, matched) = spotify_resource_id(base, input, sep, "track");
-  if matched {
-    app.dispatch(IoEvent::GetAlbumForTrack(track_id));
-    return true;
-  }
-
-  let (playlist_id, matched) = spotify_resource_id(base, input, sep, "playlist");
-  if matched {
-    app.dispatch(IoEvent::GetPlaylistTracks(playlist_id, 0));
-    return true;
-  }
-
-  let (show_id, matched) = spotify_resource_id(base, input, sep, "show");
-  if matched {
-    app.dispatch(IoEvent::GetShow(show_id));
+  if let Some(browse_id) = youtube_browse_id(input) {
+    if browse_id.starts_with("MPREb_") {
+      app.dispatch(IoEvent::GetAlbum(browse_id));
+    } else {
+      app.get_artist(browse_id, "".to_string());
+      app.push_navigation_stack(RouteId::Artist, ActiveBlock::ArtistBlock);
+    }
     return true;
   }
 
   false
+}
+
+fn query_param(input: &str, name: &str) -> Option<String> {
+  let query = input.split('?').nth(1)?;
+  let query = query.split('#').next().unwrap_or(query);
+  for pair in query.split('&') {
+    let mut pieces = pair.splitn(2, '=');
+    let key = pieces.next()?;
+    if key == name {
+      let value = pieces.next().unwrap_or_default();
+      if !value.is_empty() {
+        return Some(value.to_string());
+      }
+    }
+  }
+  None
+}
+
+fn youtube_video_id(input: &str) -> Option<String> {
+  if let Some(id) = query_param(input, "v") {
+    return Some(id);
+  }
+  if let Some(rest) = input
+    .strip_prefix("https://youtu.be/")
+    .or_else(|| input.strip_prefix("http://youtu.be/"))
+  {
+    let id = rest.split('?').next().unwrap_or(rest);
+    let id = id.split('#').next().unwrap_or(id);
+    if !id.is_empty() {
+      return Some(id.to_string());
+    }
+  }
+  None
+}
+
+fn youtube_playlist_id(input: &str) -> Option<String> {
+  query_param(input, "list")
+}
+
+fn youtube_browse_id(input: &str) -> Option<String> {
+  for marker in &["/browse/", "/channel/"] {
+    if let Some(index) = input.find(marker) {
+      let rest = &input[index + marker.len()..];
+      let id = rest.split(|c| c == '?' || c == '#' || c == '/').next()?;
+      if !id.is_empty() {
+        return Some(id.to_string());
+      }
+    }
+  }
+  None
 }
 
 fn compute_character_width(character: char) -> u16 {
@@ -303,7 +336,6 @@ mod tests {
     handler(Key::Backspace, &mut app);
     assert_eq!(app.input, str_to_vec_char("My tex"));
 
-    // Test that backspace deletes from the cursor position
     app.input_idx = 2;
     app.input_cursor_position = 2;
 
@@ -363,7 +395,6 @@ mod tests {
     handler(Key::Ctrl('b'), &mut app);
     assert_eq!(app.input_cursor_position, input_len - 5);
 
-    // Pretend to smash the left event to test the we have no out-of-bounds crash
     for _ in 0..20 {
       handler(Key::Left, &mut app);
     }
@@ -402,105 +433,51 @@ mod tests {
   mod test_uri_parsing {
     use super::*;
 
-    const URI_BASE: &str = "spotify:";
-    const URL_BASE: &str = "https://open.spotify.com/";
-
-    fn check_uri_parse(expected_id: &str, parsed: (String, bool)) {
-      assert_eq!(parsed.1, true);
-      assert_eq!(parsed.0, expected_id);
-    }
-
-    fn run_test_for_id_and_resource_type(id: &str, resource_type: &str) {
-      check_uri_parse(
-        id,
-        spotify_resource_id(
-          URI_BASE,
-          &format!("spotify:{}:{}", resource_type, id),
-          ":",
-          resource_type,
-        ),
+    #[test]
+    fn parses_watch_urls() {
+      assert_eq!(
+        youtube_video_id("https://music.youtube.com/watch?v=D8K90hX4PrE"),
+        Some("D8K90hX4PrE".to_string())
       );
-      check_uri_parse(
-        id,
-        spotify_resource_id(
-          URL_BASE,
-          &format!("https://open.spotify.com/{}/{}", resource_type, id),
-          "/",
-          resource_type,
-        ),
-      )
+      assert_eq!(
+        youtube_video_id("https://music.youtube.com/watch?v=D8K90hX4PrE&list=RDAMVM"),
+        Some("D8K90hX4PrE".to_string())
+      );
+      assert_eq!(
+        youtube_video_id("https://youtu.be/D8K90hX4PrE?t=30"),
+        Some("D8K90hX4PrE".to_string())
+      );
     }
 
     #[test]
-    fn artist() {
-      let expected_artist_id = "2ye2Wgw4gimLv2eAKyk1NB";
-      run_test_for_id_and_resource_type(expected_artist_id, "artist");
+    fn parses_playlist_urls() {
+      assert_eq!(
+        youtube_playlist_id("https://music.youtube.com/playlist?list=OLAK5uy_abc123"),
+        Some("OLAK5uy_abc123".to_string())
+      );
+      assert_eq!(
+        youtube_playlist_id("https://music.youtube.com/watch?v=x&list=PLabc"),
+        Some("PLabc".to_string())
+      );
     }
 
     #[test]
-    fn album() {
-      let expected_album_id = "5gzLOflH95LkKYE6XSXE9k";
-      run_test_for_id_and_resource_type(expected_album_id, "album");
+    fn parses_browse_urls() {
+      assert_eq!(
+        youtube_browse_id("https://music.youtube.com/browse/MPREb_K8qWMWVqXGi"),
+        Some("MPREb_K8qWMWVqXGi".to_string())
+      );
+      assert_eq!(
+        youtube_browse_id("https://music.youtube.com/channel/UClYV6hHlupm_S_ObS1W-DYw"),
+        Some("UClYV6hHlupm_S_ObS1W-DYw".to_string())
+      );
     }
 
     #[test]
-    fn playlist() {
-      let expected_playlist_id = "1cJ6lPBYj2fscs0kqBHsVV";
-      run_test_for_id_and_resource_type(expected_playlist_id, "playlist");
-    }
-
-    #[test]
-    fn show() {
-      let expected_show_id = "3aNsrV6lkzmcU1w8u8kA7N";
-      run_test_for_id_and_resource_type(expected_show_id, "show");
-    }
-
-    #[test]
-    fn track() {
-      let expected_track_id = "10igKaIKsSB6ZnWxPxPvKO";
-      run_test_for_id_and_resource_type(expected_track_id, "track");
-    }
-
-    #[test]
-    fn invalid_format_doesnt_match() {
-      let swapped = "show:spotify:3aNsrV6lkzmcU1w8u8kA7N";
-      let totally_wrong = "hehe-haha-3aNsrV6lkzmcU1w8u8kA7N";
-      let random = "random string";
-      let (_, matched) = spotify_resource_id(URI_BASE, swapped, ":", "track");
-      assert_eq!(matched, false);
-      let (_, matched) = spotify_resource_id(URI_BASE, totally_wrong, ":", "track");
-      assert_eq!(matched, false);
-      let (_, matched) = spotify_resource_id(URL_BASE, totally_wrong, "/", "track");
-      assert_eq!(matched, false);
-      let (_, matched) = spotify_resource_id(URL_BASE, random, "/", "track");
-      assert_eq!(matched, false);
-    }
-
-    #[test]
-    fn parse_with_query_parameters() {
-      // If this test ever fails due to some change to the parsing logic, it is likely a sign we
-      // should just integrate the url crate instead of trying to do things ourselves.
-      let playlist_url_with_query =
-        "https://open.spotify.com/playlist/1cJ6lPBYj2fscs0kqBHsVV?si=OdwuJsbsSeuUAOadehng3A";
-      let playlist_url = "https://open.spotify.com/playlist/1cJ6lPBYj2fscs0kqBHsVV";
-      let expected_id = "1cJ6lPBYj2fscs0kqBHsVV";
-
-      let (actual_id, matched) = spotify_resource_id(URL_BASE, playlist_url, "/", "playlist");
-      assert_eq!(matched, true);
-      assert_eq!(actual_id, expected_id);
-
-      let (actual_id, matched) =
-        spotify_resource_id(URL_BASE, playlist_url_with_query, "/", "playlist");
-      assert_eq!(matched, true);
-      assert_eq!(actual_id, expected_id);
-    }
-
-    #[test]
-    fn mismatched_resource_types_do_not_match() {
-      let playlist_url =
-        "https://open.spotify.com/playlist/1cJ6lPBYj2fscs0kqBHsVV?si=OdwuJsbsSeuUAOadehng3A";
-      let (_, matched) = spotify_resource_id(URL_BASE, playlist_url, "/", "album");
-      assert_eq!(matched, false);
+    fn ignores_non_youtube_urls() {
+      assert!(!is_youtube_url("https://example.com/track/abc"));
+      assert!(!is_youtube_url("just a search phrase"));
+      assert_eq!(youtube_video_id("https://example.com/track/abc"), None);
     }
   }
 }

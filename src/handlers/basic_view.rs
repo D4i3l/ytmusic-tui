@@ -1,5 +1,5 @@
+use crate::ytmusic::models::{CurrentlyPlaybackContext, PlayingItem};
 use crate::{app::App, event::Key, network::IoEvent};
-use rspotify::model::{context::CurrentlyPlaybackContext, PlayingItem};
 
 pub fn handler(key: Key, app: &mut App) {
   if let Key::Char('s') = key {
@@ -12,9 +12,6 @@ pub fn handler(key: Key, app: &mut App) {
           if let Some(track_id) = track.id {
             app.dispatch(IoEvent::ToggleSaveTrack(track_id));
           }
-        }
-        PlayingItem::Episode(episode) => {
-          app.dispatch(IoEvent::ToggleSaveTrack(episode.id));
         }
       };
     };

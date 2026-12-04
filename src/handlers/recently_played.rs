@@ -1,5 +1,5 @@
 use super::{super::app::App, common_key_events};
-use crate::{app::RecommendationsContext, event::Key, network::IoEvent};
+use crate::{event::Key, network::IoEvent};
 
 pub fn handler(key: Key, app: &mut App) {
   match key {
@@ -23,21 +23,20 @@ pub fn handler(key: Key, app: &mut App) {
       }
     }
     k if common_key_events::high_event(k) => {
-      if let Some(_recently_played_result) = &app.recently_played.result {
-        let next_index = common_key_events::on_high_press_handler();
-        app.recently_played.index = next_index;
+      if app.recently_played.result.is_some() {
+        app.recently_played.index = common_key_events::on_high_press_handler();
       }
     }
     k if common_key_events::middle_event(k) => {
       if let Some(recently_played_result) = &app.recently_played.result {
-        let next_index = common_key_events::on_middle_press_handler(&recently_played_result.items);
-        app.recently_played.index = next_index;
+        app.recently_played.index =
+          common_key_events::on_middle_press_handler(&recently_played_result.items);
       }
     }
     k if common_key_events::low_event(k) => {
       if let Some(recently_played_result) = &app.recently_played.result {
-        let next_index = common_key_events::on_low_press_handler(&recently_played_result.items);
-        app.recently_played.index = next_index;
+        app.recently_played.index =
+          common_key_events::on_low_press_handler(&recently_played_result.items);
       }
     }
     Key::Char('s') => {
@@ -51,37 +50,19 @@ pub fn handler(key: Key, app: &mut App) {
     }
     Key::Enter => {
       if let Some(recently_played_result) = &app.recently_played.result.clone() {
-        let track_uris: Vec<String> = recently_played_result
+        let tracks: Vec<_> = recently_played_result
           .items
           .iter()
-          .map(|item| item.track.uri.to_owned())
+          .map(|item| item.track.clone())
           .collect();
 
-        app.dispatch(IoEvent::StartPlayback(
-          None,
-          Some(track_uris),
-          Some(app.recently_played.index),
-        ));
+        app.play_songs(tracks, app.recently_played.index);
       };
-    }
-    Key::Char('r') => {
-      if let Some(recently_played_result) = &app.recently_played.result.clone() {
-        let selected_track_history_item =
-          recently_played_result.items.get(app.recently_played.index);
-
-        if let Some(item) = selected_track_history_item {
-          if let Some(id) = &item.track.id {
-            app.recommendations_context = Some(RecommendationsContext::Song);
-            app.recommendations_seed = item.track.name.clone();
-            app.get_recommendations_for_track_id(id.to_string());
-          }
-        }
-      }
     }
     _ if key == app.user_config.keys.add_item_to_queue => {
       if let Some(recently_played_result) = &app.recently_played.result.clone() {
         if let Some(history) = recently_played_result.items.get(app.recently_played.index) {
-          app.dispatch(IoEvent::AddItemToQueue(history.track.uri.clone()))
+          app.dispatch(IoEvent::AddItemToQueue(history.track.clone()))
         }
       };
     }

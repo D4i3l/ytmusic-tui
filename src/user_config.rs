@@ -9,7 +9,7 @@ use tui::style::Color;
 
 const FILE_NAME: &str = "config.yml";
 const CONFIG_DIR: &str = ".config";
-const APP_CONFIG_DIR: &str = "spotify-tui";
+const APP_CONFIG_DIR: &str = "ytmusic-tui";
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct UserTheme {
@@ -155,7 +155,6 @@ pub struct KeyBindingsString {
   jump_to_album: Option<String>,
   jump_to_artist_album: Option<String>,
   jump_to_context: Option<String>,
-  manage_devices: Option<String>,
   decrease_volume: Option<String>,
   increase_volume: Option<String>,
   toggle_playback: Option<String>,
@@ -170,7 +169,6 @@ pub struct KeyBindingsString {
   submit: Option<String>,
   copy_song_url: Option<String>,
   copy_album_url: Option<String>,
-  audio_analysis: Option<String>,
   basic_view: Option<String>,
   add_item_to_queue: Option<String>,
 }
@@ -185,7 +183,6 @@ pub struct KeyBindings {
   pub jump_to_album: Key,
   pub jump_to_artist_album: Key,
   pub jump_to_context: Key,
-  pub manage_devices: Key,
   pub decrease_volume: Key,
   pub increase_volume: Key,
   pub toggle_playback: Key,
@@ -200,7 +197,6 @@ pub struct KeyBindings {
   pub submit: Key,
   pub copy_song_url: Key,
   pub copy_album_url: Key,
-  pub audio_analysis: Key,
   pub basic_view: Key,
   pub add_item_to_queue: Key,
 }
@@ -267,7 +263,6 @@ impl UserConfig {
         jump_to_album: Key::Char('a'),
         jump_to_artist_album: Key::Char('A'),
         jump_to_context: Key::Char('o'),
-        manage_devices: Key::Char('d'),
         decrease_volume: Key::Char('-'),
         increase_volume: Key::Char('+'),
         toggle_playback: Key::Char(' '),
@@ -282,7 +277,6 @@ impl UserConfig {
         submit: Key::Enter,
         copy_song_url: Key::Char('c'),
         copy_album_url: Key::Char('C'),
-        audio_analysis: Key::Char('v'),
         basic_view: Key::Char('B'),
         add_item_to_queue: Key::Char('z'),
       },
@@ -350,7 +344,6 @@ impl UserConfig {
     to_keys!(jump_to_album);
     to_keys!(jump_to_artist_album);
     to_keys!(jump_to_context);
-    to_keys!(manage_devices);
     to_keys!(decrease_volume);
     to_keys!(increase_volume);
     to_keys!(toggle_playback);
@@ -365,7 +358,6 @@ impl UserConfig {
     to_keys!(submit);
     to_keys!(copy_song_url);
     to_keys!(copy_album_url);
-    to_keys!(audio_analysis);
     to_keys!(basic_view);
     to_keys!(add_item_to_queue);
 

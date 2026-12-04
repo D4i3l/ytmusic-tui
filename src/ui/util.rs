@@ -1,6 +1,6 @@
 use super::super::app::{ActiveBlock, App, ArtistBlock, SearchResultBlock};
 use crate::user_config::Theme;
-use rspotify::model::artist::SimplifiedArtist;
+use crate::ytmusic::models::ArtistRef;
 use tui::style::Style;
 
 pub const BASIC_VIEW_HEIGHT: u16 = 6;
@@ -39,7 +39,7 @@ pub fn get_color((is_active, is_hovered): (bool, bool), theme: Theme) -> Style {
   }
 }
 
-pub fn create_artist_string(artists: &[SimplifiedArtist]) -> String {
+pub fn create_artist_string(artists: &[ArtistRef]) -> String {
   artists
     .iter()
     .map(|artist| artist.name.to_string())
@@ -80,10 +80,13 @@ pub fn get_percentage_width(width: u16, percentage: f32) -> u16 {
 
 // Ensure track progress percentage is between 0 and 100 inclusive
 pub fn get_track_progress_percentage(song_progress_ms: u128, track_duration_ms: u32) -> u16 {
+  if track_duration_ms == 0 {
+    return 0;
+  }
   let min_perc = 0_f64;
   let track_progress = std::cmp::min(song_progress_ms, track_duration_ms.into());
   let track_perc = (track_progress as f64 / f64::from(track_duration_ms)) * 100_f64;
-  min_perc.max(track_perc) as u16
+  min_perc.max(track_perc).min(100_f64) as u16
 }
 
 // Make better use of space on small terminals
@@ -125,6 +128,7 @@ mod tests {
   #[test]
   fn get_track_progress_percentage_test() {
     let track_length = 60 * 1000;
+    assert_eq!(get_track_progress_percentage(0, 0), 0);
     assert_eq!(get_track_progress_percentage(0, track_length), 0);
     assert_eq!(
       get_track_progress_percentage((60 * 1000) / 2, track_length),

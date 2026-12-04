@@ -6,6 +6,7 @@
 .spotify_token_cache.json 
 .cached_device_id.txt
 spotify-tui.sketch
+AGENTS.md
 
 spt*.txt
 *.snap

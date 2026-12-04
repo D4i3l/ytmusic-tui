@@ -5,9 +5,10 @@ mod config;
 mod event;
 mod handlers;
 mod network;
-mod redirect_uri;
+mod player;
 mod ui;
 mod user_config;
+mod ytmusic;
 
 use crate::app::RouteId;
 use crate::event::Key;
@@ -27,63 +28,22 @@ use crossterm::{
   },
   ExecutableCommand,
 };
-use network::{get_spotify, IoEvent, Network};
-use redirect_uri::redirect_uri_web_server;
-use rspotify::{
-  oauth2::{SpotifyOAuth, TokenInfo},
-  util::{process_token, request_token},
-};
+use network::{IoEvent, Network};
+use player::Player;
 use std::{
   cmp::{max, min},
   io::{self, stdout},
   panic::{self, PanicInfo},
   path::PathBuf,
-  sync::Arc,
-  time::SystemTime,
+  sync::{Arc, Mutex},
 };
-use tokio::sync::Mutex;
+use tokio::sync::Mutex as AsyncMutex;
 use tui::{
   backend::{Backend, CrosstermBackend},
   Terminal,
 };
 use user_config::{UserConfig, UserConfigPaths};
-
-const SCOPES: [&str; 14] = [
-  "playlist-read-collaborative",
-  "playlist-read-private",
-  "playlist-modify-private",
-  "playlist-modify-public",
-  "user-follow-read",
-  "user-follow-modify",
-  "user-library-modify",
-  "user-library-read",
-  "user-modify-playback-state",
-  "user-read-currently-playing",
-  "user-read-playback-state",
-  "user-read-playback-position",
-  "user-read-private",
-  "user-read-recently-played",
-];
-
-/// get token automatically with local webserver
-pub async fn get_token_auto(spotify_oauth: &mut SpotifyOAuth, port: u16) -> Option<TokenInfo> {
-  match spotify_oauth.get_cached_token().await {
-    Some(token_info) => Some(token_info),
-    None => match redirect_uri_web_server(spotify_oauth, port) {
-      Ok(mut url) => process_token(spotify_oauth, &mut url).await,
-      Err(()) => {
-        println!("Starting webserver failed. Continuing with manual authentication");
-        request_token(spotify_oauth);
-        println!("Enter the URL you were redirected to: ");
-        let mut input = String::new();
-        match io::stdin().read_line(&mut input) {
-          Ok(_) => process_token(spotify_oauth, &mut input).await,
-          Err(_) => None,
-        }
-      }
-    },
-  }
-}
+use ytmusic::YtMusicClient;
 
 fn close_application() -> Result<()> {
   disable_raw_mode()?;
@@ -133,18 +93,14 @@ async fn main() -> Result<()> {
     .usage("Press `?` while running the app to see keybindings")
     .before_help(BANNER)
     .after_help(
-      "Your spotify Client ID and Client Secret are stored in $HOME/.config/spotify-tui/client.yml",
+      "YouTube Music has no official API. Cookies and preferences are stored in \
+$HOME/.config/ytmusic-tui/client.yml",
     )
     .arg(
       Arg::with_name("tick-rate")
         .short("t")
         .long("tick-rate")
         .help("Set the tick rate (milliseconds): the lower the number the higher the FPS.")
-        .long_help(
-          "Specify the tick rate in milliseconds: the lower the number the \
-higher the FPS. It can be nicer to have a lower value when you want to use the audio analysis view \
-of the app. Beware that this comes at a CPU cost!",
-        )
         .takes_value(true),
     )
     .arg(
@@ -162,7 +118,6 @@ of the app. Beware that this comes at a CPU cost!",
         .possible_values(&["bash", "zsh", "fish", "power-shell", "elvish"])
         .value_name("SHELL"),
     )
-    // Control spotify from the command line
     .subcommand(cli::playback_subcommand())
     .subcommand(cli::play_subcommand())
     .subcommand(cli::list_subcommand())
@@ -170,7 +125,6 @@ of the app. Beware that this comes at a CPU cost!",
 
   let matches = clap_app.clone().get_matches();
 
-  // Shell completions don't need any spotify work
   if let Some(s) = matches.value_of("completions") {
     let shell = match s {
       "fish" => Shell::Fish,
@@ -180,7 +134,7 @@ of the app. Beware that this comes at a CPU cost!",
       "elvish" => Shell::Elvish,
       _ => return Err(anyhow!("no completions avaible for '{}'", s)),
     };
-    clap_app.gen_completions_to("spt", shell, &mut io::stdout());
+    clap_app.gen_completions_to("ytm", shell, &mut io::stdout());
     return Ok(());
   }
 
@@ -206,66 +160,46 @@ of the app. Beware that this comes at a CPU cost!",
   let mut client_config = ClientConfig::new();
   client_config.load_config()?;
 
-  let config_paths = client_config.get_or_build_paths()?;
+  let client = YtMusicClient::new(
+    client_config.cookie.clone(),
+    client_config.lang.clone(),
+    client_config.region.clone(),
+  )?;
+  let player = Arc::new(Mutex::new(Player::new()));
 
-  // Start authorization with spotify
-  let mut oauth = SpotifyOAuth::default()
-    .client_id(&client_config.client_id)
-    .client_secret(&client_config.client_secret)
-    .redirect_uri(&client_config.get_redirect_uri())
-    .cache_path(config_paths.token_cache_path)
-    .scope(&SCOPES.join(" "))
-    .build();
+  let (sync_io_tx, sync_io_rx) = std::sync::mpsc::channel::<IoEvent>();
 
-  let config_port = client_config.get_port();
-  match get_token_auto(&mut oauth, config_port).await {
-    Some(token_info) => {
-      let (sync_io_tx, sync_io_rx) = std::sync::mpsc::channel::<IoEvent>();
+  let app = Arc::new(AsyncMutex::new(App::new(sync_io_tx, user_config.clone())));
 
-      let (spotify, token_expiry) = get_spotify(token_info);
-
-      // Initialise app state
-      let app = Arc::new(Mutex::new(App::new(
-        sync_io_tx,
-        user_config.clone(),
-        token_expiry,
-      )));
-
-      // Work with the cli (not really async)
-      if let Some(cmd) = matches.subcommand_name() {
-        // Save, because we checked if the subcommand is present at runtime
-        let m = matches.subcommand_matches(cmd).unwrap();
-        let network = Network::new(oauth, spotify, client_config, &app);
-        println!(
-          "{}",
-          cli::handle_matches(m, cmd.to_string(), network, user_config).await?
-        );
-      // Launch the UI (async)
-      } else {
-        let cloned_app = Arc::clone(&app);
-        std::thread::spawn(move || {
-          let mut network = Network::new(oauth, spotify, client_config, &app);
-          start_tokio(sync_io_rx, &mut network);
-        });
-        // The UI must run in the "main" thread
-        start_ui(user_config, &cloned_app).await?;
-      }
-    }
-    None => println!("\nSpotify auth failed"),
+  // Work with the cli (not really async)
+  if let Some(cmd) = matches.subcommand_name() {
+    let m = matches.subcommand_matches(cmd).unwrap();
+    let network = Network::new(client, player, client_config, Arc::clone(&app));
+    println!(
+      "{}",
+      cli::handle_matches(m, cmd.to_string(), network, user_config).await?
+    );
+  // Launch the UI (async)
+  } else {
+    let cloned_app = Arc::clone(&app);
+    std::thread::spawn(move || {
+      let mut network = Network::new(client, player, client_config, app);
+      start_tokio(sync_io_rx, &mut network);
+    });
+    start_ui(user_config, &cloned_app).await?;
   }
 
   Ok(())
 }
 
 #[tokio::main]
-async fn start_tokio<'a>(io_rx: std::sync::mpsc::Receiver<IoEvent>, network: &mut Network) {
+async fn start_tokio(io_rx: std::sync::mpsc::Receiver<IoEvent>, network: &mut Network) {
   while let Ok(io_event) = io_rx.recv() {
     network.handle_network_event(io_event).await;
   }
 }
 
-async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> {
-  // Terminal initialization
+async fn start_ui(user_config: UserConfig, app: &Arc<AsyncMutex<App>>) -> Result<()> {
   let mut stdout = stdout();
   execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
   enable_raw_mode()?;
@@ -273,7 +207,7 @@ async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> 
   let mut backend = CrosstermBackend::new(stdout);
 
   if user_config.behavior.set_window_title {
-    backend.execute(SetTitle("spt - Spotify TUI"))?;
+    backend.execute(SetTitle("ytm - YouTube Music TUI"))?;
   }
 
   let mut terminal = Terminal::new(backend)?;
@@ -281,15 +215,11 @@ async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> 
 
   let events = event::Events::new(user_config.behavior.tick_rate_milliseconds);
 
-  // play music on, if not send them to the device selection view
-
   let mut is_first_render = true;
 
   loop {
     let mut app = app.lock().await;
-    // Get the size of the screen on each loop to account for resize event
     if let Ok(size) = terminal.backend().size() {
-      // Reset the help menu is the terminal was resized
       if is_first_render || app.size != size {
         app.help_menu_max_lines = 0;
         app.help_menu_offset = 0;
@@ -297,7 +227,6 @@ async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> 
 
         app.size = size;
 
-        // Based on the size of the terminal, adjust the search limit.
         let potential_limit = max((app.size.height as i32) - 13, 0) as u32;
         let max_limit = min(potential_limit, 50);
         let large_search_limit = min((f32::from(size.height) / 1.4) as u32, max_limit);
@@ -308,8 +237,6 @@ async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> 
           small_search_limit,
         ));
 
-        // Based on the size of the terminal, adjust how many lines are
-        // displayed in the help menu
         if app.size.height > 8 {
           app.help_menu_max_lines = (app.size.height as u32) - 8;
         } else {
@@ -325,12 +252,6 @@ async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> 
       }
       ActiveBlock::Error => {
         ui::draw_error_screen(&mut f, &app);
-      }
-      ActiveBlock::SelectDevice => {
-        ui::draw_device_list(&mut f, &app);
-      }
-      ActiveBlock::Analysis => {
-        ui::audio_analysis::draw(&mut f, &app);
       }
       ActiveBlock::BasicView => {
         ui::draw_basic_view(&mut f, &app);
@@ -352,16 +273,10 @@ async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> 
       1
     };
 
-    // Put the cursor back inside the input box
     terminal.backend_mut().execute(MoveTo(
       cursor_offset + app.input_cursor_position,
       cursor_offset,
     ))?;
-
-    // Handle authentication refresh
-    if SystemTime::now() > app.spotify_token_expiry {
-      app.dispatch(IoEvent::RefreshAuthentication);
-    }
 
     match events.next()? {
       event::Event::Input(key) => {
@@ -371,21 +286,17 @@ async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> 
 
         let current_active_block = app.get_current_route().active_block;
 
-        // To avoid swallowing the global key presses `q` and `-` make a special
-        // case for the input handler
         if current_active_block == ActiveBlock::Input {
           handlers::input_handler(key, &mut app);
         } else if key == app.user_config.keys.back {
           if app.get_current_route().active_block != ActiveBlock::Input {
-            // Go back through navigation stack when not in search input mode and exit the app if there are no more places to back to
-
             let pop_result = match app.pop_navigation_stack() {
               Some(ref x) if x.id == RouteId::Search => app.pop_navigation_stack(),
               Some(x) => Some(x),
               None => None,
             };
             if pop_result.is_none() {
-              break; // Exit application
+              break;
             }
           }
         } else {
@@ -397,8 +308,6 @@ async fn start_ui(user_config: UserConfig, app: &Arc<Mutex<App>>) -> Result<()> 
       }
     }
 
-    // Delay spotify request until first render, will have the effect of improving
-    // startup speed
     if is_first_render {
       app.dispatch(IoEvent::GetPlaylists);
       app.dispatch(IoEvent::GetUser);
